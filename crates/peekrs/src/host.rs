@@ -23,6 +23,11 @@ pub struct Host {
     plugins: Vec<Plugin>,
 }
 
+// The host is moved to the caller's thread once; rendering itself is serialised
+// by the window's render lock, so the raw table pointers are never touched by
+// two threads at the same time.
+unsafe impl Send for Host {}
+
 struct Plugin {
     name: String,
     version: String,

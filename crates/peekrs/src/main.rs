@@ -7,7 +7,8 @@
 //! * [`selection`] - reads the selected item out of the shell;
 //! * [`host`] - loads plugins and dispatches previews to them;
 //! * [`render`] - built-in picture and text rendering;
-//! * [`window`] - the one borderless preview window.
+//! * [`window`] - the one borderless preview window;
+//! * [`tray`] - the notification area icon, its menu and the autostart entry.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -17,6 +18,7 @@ mod host;
 mod log;
 mod render;
 mod selection;
+mod tray;
 mod window;
 
 fn main() {

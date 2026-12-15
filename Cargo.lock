@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "peekrs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "libloading",
@@ -196,11 +196,11 @@ dependencies = [
 
 [[package]]
 name = "peekrs-abi"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "peekrs-plugin-torrent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "peekrs-abi",
 ]

@@ -6,6 +6,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MessageBoxW, TranslateMessage, MB_ICONERROR, MB_OK, MSG,
 };
@@ -15,6 +18,12 @@ use crate::{hook, host::Host, window};
 const MUTEX_NAME: &str = "Local\\peekrs-single-instance";
 
 pub fn run() -> Result<(), String> {
+    // Per-monitor v2 before any window exists: without it the preview is laid out
+    // in virtual pixels and comes out blurry and undersized on scaled displays.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     // SAFETY: COM is initialised once for the message loop thread; the window
     // and the shell APIs used later all expect an STA.
     unsafe {
@@ -27,7 +36,7 @@ pub fn run() -> Result<(), String> {
     };
 
     let host = Host::load();
-    window::create(host)?;
+    window::init(host)?;
     hook::install();
 
     // `peekrs <file>` previews one file and stays resident, which is what makes
