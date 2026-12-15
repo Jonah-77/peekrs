@@ -539,7 +539,10 @@ impl State {
         if let Content::Text { body, style } = &self.content {
             if *style == TextStyle::Markdown {
                 let dpi = self.dpi();
-                let width = scale(880, dpi) - 2 * scale(16, dpi);
+                // Must match `draw_markdown`: the content area minus its own
+                // padding. A couple of pixels off and the paint pass throws the
+                // measurement away and re-lays the text.
+                let width = scale(880, dpi) - 2 * scale(16, dpi) - 2 * scale(TEXT_PADDING, dpi);
                 unsafe {
                     let hdc = GetDC(Some(self.hwnd));
                     if !hdc.is_invalid() {
@@ -797,10 +800,13 @@ fn fit_size(
             // Markdown already knows how tall it is: the header band, the
             // content padding and the laid-out lines, and nothing else.
             if let (TextStyle::Markdown, Some(total)) = (style, markdown_height) {
-                // Header + the 10 px above and 12 px below the content area,
-                // plus a hairline of slack so the scroll bar stays off a
-                // document that fits exactly.
-                let height = header_height(dpi) + scale(22, dpi) + total + scale(2, dpi);
+                // Title band, the content area's own top/bottom margins and the
+                // text pad above and below - the same arithmetic
+                // `draw_markdown` does, plus a hairline so a document that
+                // fits shows no scroll bar.
+                let pad = scale(TEXT_PADDING, dpi);
+                let chrome = header_height(dpi) + scale(10, dpi) + scale(12, dpi) + 2 * pad;
+                let height = chrome + total + scale(2, dpi);
                 return clamp(scale(width, dpi), height.max(scale(240, dpi)));
             }
 

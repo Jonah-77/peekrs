@@ -175,7 +175,15 @@ fn table_row(text: &str, header: bool) -> Line {
     let body = text.trim_start_matches('|').trim_end_matches('|');
     let cells: Vec<(Span, String)> = body
         .split('|')
-        .map(|cell| (Span::Text, cell.trim().to_string()))
+        .map(|cell| {
+            // Cells are drawn in one fixed-cell face, so styling inside them
+            // cannot be honoured; the markers are dropped, the words stay.
+            let plain: String = inline(cell.trim())
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect();
+            (Span::Text, plain)
+        })
         .collect();
     Line {
         kind: Kind::Table { header },
@@ -385,6 +393,10 @@ mod tests {
         assert_eq!(lines[0].spans[0].1, "a");
         assert_eq!(lines[1].kind, Kind::Table { header: false });
         assert_eq!(lines[1].spans[1].1, "2");
+        // Inline markers inside a cell are dropped, not printed.
+        let styled = parse("| **a** | `b` |\n|---|---|\n");
+        assert_eq!(styled[0].spans[0].1, "a");
+        assert_eq!(styled[0].spans[1].1, "b");
         // The separator row itself is not content.
         let rows = lines
             .iter()
