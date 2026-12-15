@@ -121,6 +121,11 @@ fn is_explorer(foreground: HWND) -> bool {
     )
 }
 
+/// Same question, exposed for the `--probe` report.
+pub fn is_explorer_window(window: HWND) -> bool {
+    is_explorer(window)
+}
+
 /// The search box and the rename editor are `Edit` controls inside Explorer; a
 /// space typed there must stay a space.
 fn is_editing(foreground: HWND) -> bool {

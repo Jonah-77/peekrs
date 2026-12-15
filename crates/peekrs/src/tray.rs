@@ -17,10 +17,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP,
+    SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_CHECKED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP,
 };
+
+use crate::theme::Theme;
 
 /// Callback message the shell sends to the window that owns the icon.
 pub const WM_TRAY: u32 = crate::window::MSG_TOGGLE + 100;
@@ -29,6 +31,9 @@ pub const ID_QUIT: usize = 1001;
 pub const ID_AUTOSTART: usize = 1002;
 pub const ID_ABOUT: usize = 1003;
 pub const ID_UPDATE: usize = 1004;
+pub const ID_THEME_SYSTEM: usize = 1005;
+pub const ID_THEME_DARK: usize = 1006;
+pub const ID_THEME_LIGHT: usize = 1007;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "peekrs";
@@ -121,6 +126,35 @@ fn show_menu(window: HWND) {
 
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, PCWSTR(about_label.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("检查更新…"));
+
+        // Theme picker: radio items rather than a checkbox, because the three
+        // choices are mutually exclusive.
+        if let Ok(appearance) = CreatePopupMenu() {
+            let current = crate::config::current().theme;
+            let check = |theme| {
+                if theme == current {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                }
+            };
+            let _ = AppendMenuW(
+                appearance,
+                check(Theme::System),
+                ID_THEME_SYSTEM,
+                w!("跟随系统"),
+            );
+            let _ = AppendMenuW(appearance, check(Theme::Dark), ID_THEME_DARK, w!("深色"));
+            let _ = AppendMenuW(appearance, check(Theme::Light), ID_THEME_LIGHT, w!("浅色"));
+            let _ = AppendMenuW(
+                menu,
+                // MF_POPUP, with the submenu handle in the id slot.
+                MF_POPUP | MF_STRING,
+                appearance.0 as usize,
+                w!("外观"),
+            );
+        }
+
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, autostart_flags, ID_AUTOSTART, w!("开机自动运行"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

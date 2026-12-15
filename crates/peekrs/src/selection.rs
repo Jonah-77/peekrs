@@ -23,17 +23,23 @@ use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 const CLSID_SHELL_WINDOWS: GUID = GUID::from_u128(0x9BA0_5972_F6A8_11CF_A442_00A0_C90A_8F39);
 const SID_STOP_LEVEL_BROWSER: GUID = GUID::from_u128(0x4C96_BE40_915C_11CF_99D3_00AA_004A_E837);
 
-/// The first item selected in `foreground`, when that window is an Explorer view.
-pub fn selected_path(foreground: HWND) -> Option<PathBuf> {
-    // SAFETY: every call below is a plain COM call; failures are turned into
-    // `None` instead of propagating, because "no selection" is not an error.
-    unsafe { selected_path_inner(foreground) }
+/// Every item selected in `foreground`, when that window is an Explorer view.
+/// Capped: a folder with 10k files in one selection does not need all of them.
+pub fn selected_paths(foreground: HWND) -> Vec<PathBuf> {
+    selected_items(foreground)
+}
+
+/// Wrapper that turns COM failures into an empty selection.
+fn selected_items(foreground: HWND) -> Vec<PathBuf> {
+    // SAFETY: every call below is a plain COM call; failures are turned into an
+    // empty result instead of propagating, because "no selection" is normal.
+    unsafe { selected_items_inner(foreground) }
 }
 
 /// Desktop selection, exposed for the `--probe` diagnostic.
 pub fn desktop_selection() -> Option<PathBuf> {
     // SAFETY: plain COM calls; failures become `None`.
-    unsafe { desktop_selected() }
+    unsafe { desktop_selected_items() }.into_iter().next()
 }
 
 /// Diagnostic dump of the desktop view: how many items it holds, how many are
@@ -154,15 +160,20 @@ unsafe fn first_names(folder_view: &IFolderView, limit: usize) -> Vec<String> {
     names
 }
 
-unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
+unsafe fn selected_items_inner(foreground: HWND) -> Vec<PathBuf> {
     if foreground.0.is_null() {
-        return None;
+        return Vec::new();
     }
 
-    let shell_windows: IShellWindows =
-        CoCreateInstance(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL).ok()?;
+    let Some(shell_windows) =
+        CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL).ok()
+    else {
+        return Vec::new();
+    };
 
-    let count = shell_windows.Count().ok()?;
+    let Ok(count) = shell_windows.Count() else {
+        return Vec::new();
+    };
     let mut candidates: Vec<isize> = Vec::new();
 
     for index in 0..count {
@@ -194,7 +205,7 @@ unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
             continue;
         };
 
-        return first_selected(&folder_view);
+        return items_of_view(&folder_view);
     }
 
     crate::log::write(&format!(
@@ -205,10 +216,10 @@ unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
     // The desktop is not a folder browser: it never shows up in
     // `IShellWindows`' enumeration and has to be asked for by class.
     if is_desktop(foreground) {
-        return desktop_selected();
+        return desktop_selected_items();
     }
 
-    None
+    Vec::new()
 }
 
 fn is_desktop(window: HWND) -> bool {
@@ -220,13 +231,13 @@ fn is_desktop(window: HWND) -> bool {
 
 /// Reads the desktop's own view. `SWC_DESKTOP` asks the shell for the desktop
 /// shell window regardless of the HWND the desktop is currently drawn in.
-unsafe fn desktop_selected() -> Option<PathBuf> {
+unsafe fn desktop_selected_items() -> Vec<PathBuf> {
     let shell_windows: IShellWindows =
         match CoCreateInstance(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) {
             Ok(shell_windows) => shell_windows,
             Err(error) => {
                 crate::log::write(&format!("桌面：创建 ShellWindows 失败 {error}"));
-                return None;
+                return Vec::new();
             }
         };
 
@@ -245,7 +256,7 @@ unsafe fn desktop_selected() -> Option<PathBuf> {
         Ok(dispatch) => dispatch,
         Err(error) => {
             crate::log::write(&format!("桌面：FindWindowSW 失败 {error}"));
-            return None;
+            return Vec::new();
         }
     };
 
@@ -253,7 +264,7 @@ unsafe fn desktop_selected() -> Option<PathBuf> {
         Ok(provider) => provider,
         Err(error) => {
             crate::log::write(&format!("桌面：IDispatch 不是 IServiceProvider {error}"));
-            return None;
+            return Vec::new();
         }
     };
 
@@ -261,7 +272,7 @@ unsafe fn desktop_selected() -> Option<PathBuf> {
         Ok(browser) => browser,
         Err(error) => {
             crate::log::write(&format!("桌面：QueryService 失败 {error}"));
-            return None;
+            return Vec::new();
         }
     };
 
@@ -269,7 +280,7 @@ unsafe fn desktop_selected() -> Option<PathBuf> {
         Ok(view) => view,
         Err(error) => {
             crate::log::write(&format!("桌面：QueryActiveShellView 失败 {error}"));
-            return None;
+            return Vec::new();
         }
     };
 
@@ -277,12 +288,12 @@ unsafe fn desktop_selected() -> Option<PathBuf> {
         Ok(folder_view) => folder_view,
         Err(error) => {
             crate::log::write(&format!("桌面：IShellView 不是 IFolderView {error}"));
-            return None;
+            return Vec::new();
         }
     };
 
     crate::log::write("桌面视图已取到");
-    first_selected(&folder_view)
+    items_of_view(&folder_view)
 }
 
 fn same_window(left: HWND, right: HWND) -> bool {
@@ -298,39 +309,53 @@ fn same_window(left: HWND, right: HWND) -> bool {
     !left_root.0.is_null() && left_root == right_root
 }
 
-unsafe fn first_selected(folder_view: &IFolderView) -> Option<PathBuf> {
-    let folder: IShellFolder = folder_view.GetFolder().ok()?;
+/// Every selected item, in the order the view enumerates them. A selection of
+/// thousands is cut off: the preview only needs a sane page count.
+unsafe fn items_of_view(folder_view: &IFolderView) -> Vec<PathBuf> {
+    const MAX: usize = 200;
 
-    let enumerator: IEnumIDList = folder_view.Items(SVGIO_SELECTION).ok()?;
-    let mut pidls: [*mut ITEMIDLIST; 1] = [std::ptr::null_mut()];
-    let mut fetched = 0u32;
-    let _ = enumerator.Next(&mut pidls, Some(&mut fetched));
+    let Ok(folder) = folder_view.GetFolder::<IShellFolder>() else {
+        return Vec::new();
+    };
+    let Ok(enumerator) = folder_view.Items::<IEnumIDList>(SVGIO_SELECTION) else {
+        return Vec::new();
+    };
 
-    let pidl = pidls[0];
-    if fetched == 0 || pidl.is_null() {
-        return None;
-    }
+    let mut paths = Vec::new();
+    loop {
+        let mut pidls: [*mut ITEMIDLIST; 1] = [std::ptr::null_mut()];
+        let mut fetched = 0u32;
+        let _ = enumerator.Next(&mut pidls, Some(&mut fetched));
 
-    let mut name = STRRET::default();
-    let path = if folder
-        .GetDisplayNameOf(pidl, SHGDN_FORPARSING, &mut name)
-        .is_ok()
-    {
-        let mut buffer = [0u16; 1024];
-        StrRetToBufW(&mut name, Some(pidl), &mut buffer)
-            .ok()
-            .map(|_| {
+        let pidl = pidls[0];
+        if fetched == 0 || pidl.is_null() {
+            break;
+        }
+
+        let mut name = STRRET::default();
+        if folder
+            .GetDisplayNameOf(pidl, SHGDN_FORPARSING, &mut name)
+            .is_ok()
+        {
+            let mut buffer = [0u16; 1024];
+            if StrRetToBufW(&mut name, Some(pidl), &mut buffer).is_ok() {
                 let len = buffer
                     .iter()
                     .position(|unit| *unit == 0)
                     .unwrap_or(buffer.len());
-                PathBuf::from(String::from_utf16_lossy(&buffer[..len]))
-            })
-    } else {
-        None
-    };
+                let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+                if !path.as_os_str().is_empty() {
+                    paths.push(path);
+                }
+            }
+        }
 
-    CoTaskMemFree(Some(pidl as *const c_void));
+        CoTaskMemFree(Some(pidl as *const c_void));
 
-    path.filter(|candidate| !candidate.as_os_str().is_empty())
+        if paths.len() >= MAX {
+            break;
+        }
+    }
+
+    paths
 }

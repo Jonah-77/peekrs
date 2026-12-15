@@ -31,12 +31,13 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetMonitorInfoW, GetStockObject, GetTextExtentExPointW, GetTextExtentPoint32W, GetTextMetricsW,
-    InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetStretchBltMode,
-    SetTextColor, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS,
-    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-    FONT_QUALITY, HALFTONE, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    PAINTSTRUCT, SRCCOPY, TEXTMETRICW, TRANSPARENT,
+    IntersectClipRect, InvalidateRect, MonitorFromPoint, RedrawWindow, ReleaseDC, RestoreDC,
+    SaveDC, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO,
+    BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HALFTONE, HDC, HFONT, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
+    SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -49,13 +50,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     HWND_TOP, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_SIZE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::host::Host;
 use crate::markdown;
 use crate::render::Rendered;
+use crate::theme::{self, Theme};
 
 /// Posted by the keyboard hook: toggle the preview for the current selection.
 pub const MSG_TOGGLE: u32 = WM_APP + 1;
@@ -65,25 +67,6 @@ pub const MSG_CLOSE: u32 = WM_APP + 2;
 pub const MSG_NAV: u32 = WM_APP + 3;
 /// Posted by the render worker when a result is waiting in `PENDING`.
 pub const MSG_RENDERED: u32 = WM_APP + 4;
-
-/// `COLORREF` is 0x00BBGGRR, not RGB - keep the conversion in one place.
-const fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
-    COLORREF(((blue as u32) << 16) | ((green as u32) << 8) | red as u32)
-}
-
-/// Window body.
-const BACKGROUND: COLORREF = rgb(30, 33, 36);
-/// Title band; slightly lighter so the filename reads as a caption, not content.
-const HEADER_BG: COLORREF = rgb(36, 40, 44);
-const TITLE_FG: COLORREF = rgb(242, 245, 247);
-const BODY_FG: COLORREF = rgb(214, 221, 226);
-const DIM_FG: COLORREF = rgb(154, 165, 173);
-const ACCENT: COLORREF = rgb(79, 209, 197);
-const RULE: COLORREF = rgb(52, 57, 62);
-
-/// Body of a fenced code block: a touch lighter than the page so the block
-/// reads as a block without a box around it.
-const CODE_BG: COLORREF = rgb(24, 27, 31);
 
 /// How long a preview must have owned the foreground before losing it counts as
 /// "the user clicked away" rather than "the window never got the focus".
@@ -211,6 +194,17 @@ struct State {
     trail: Vec<PathBuf>,
     scroll: i32,
     path: Option<PathBuf>,
+    /// The multi-file selection this preview came from, and which of them is on
+    /// screen. Left/right walk this instead of the directory when it has more
+    /// than one entry.
+    batch: Vec<PathBuf>,
+    batch_index: usize,
+    /// Image zoom. `None` fits the window; `Some(1.0)` is the picture's own pixels.
+    zoom: Option<f32>,
+    /// Pan offset in pixels, applied after the zoom.
+    pan: (i32, i32),
+    /// Cursor position while the left button drags an image.
+    dragging: Option<(i32, i32)>,
     title: String,
     meta: String,
     generation: u64,
@@ -230,6 +224,11 @@ impl Default for State {
             trail: Vec::new(),
             scroll: 0,
             path: None,
+            batch: Vec::new(),
+            batch_index: 0,
+            zoom: None,
+            pan: (0, 0),
+            dragging: None,
             title: String::new(),
             meta: String::new(),
             generation: 0,
@@ -333,16 +332,17 @@ pub fn toggle_selection(foreground: HWND) {
         return;
     }
 
-    match crate::selection::selected_path(foreground) {
-        Some(path) => {
+    match crate::selection::selected_paths(foreground) {
+        paths if !paths.is_empty() => {
             crate::log::write(&format!(
-                "空格：前台={} 选中={}",
+                "空格：前台={} 选中 {} 项，首项={}",
                 crate::hook::class_of_window(foreground),
-                path.display()
+                paths.len(),
+                paths[0].display()
             ));
-            show_path(path)
+            show_paths(paths)
         }
-        None => crate::log::write(&format!(
+        _ => crate::log::write(&format!(
             "空格：前台={} 但没有取到选中项（{}）",
             crate::hook::class_of_window(foreground),
             crate::hook::gate_report(foreground)
@@ -350,12 +350,37 @@ pub fn toggle_selection(foreground: HWND) {
     }
 }
 
-/// Starts an asynchronous preview of `path`.
-pub fn show_path(path: PathBuf) {
-    with_state_mut(|state| state.begin(path));
+/// Starts a preview of a whole shell selection: the first item is shown and the
+/// arrows walk the rest.
+pub fn show_paths(paths: Vec<PathBuf>) {
+    with_state_mut(|state| state.show_batch(paths));
 }
 
 impl State {
+    fn show_batch(&mut self, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first().cloned() else {
+            self.close_preview();
+            return;
+        };
+
+        self.batch = paths;
+        self.batch_index = 0;
+        self.trail.clear();
+        self.begin(first);
+    }
+
+    /// Says which of the selection is on screen, when there is more than one.
+    fn apply_batch_suffix(&mut self) {
+        if self.batch.len() > 1 {
+            self.meta = format!(
+                "{} · {}/{}",
+                self.meta,
+                self.batch_index + 1,
+                self.batch.len()
+            );
+        }
+    }
+
     fn begin(&mut self, path: PathBuf) {
         self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
 
@@ -368,12 +393,16 @@ impl State {
         // seconds to decode should still feel like it answered the key press.
         self.title = name;
         self.meta = describe(&path);
+        self.apply_batch_suffix();
         self.content = Content::Loading;
         self.text = None;
         self.rich = None;
         self.rows.clear();
         self.hover = None;
         self.scroll = 0;
+        self.zoom = None;
+        self.pan = (0, 0);
+        self.dragging = None;
         self.path = Some(path.clone());
         self.present();
 
@@ -444,6 +473,15 @@ impl State {
         // A folder only knows its item count once it has been read.
         if let Some(path) = self.path.clone() {
             self.meta = describe(&path);
+            self.apply_batch_suffix();
+        }
+
+        // An image says how it is being shown: fit, or a zoom percentage.
+        if matches!(self.content, Content::Image { .. }) {
+            self.meta = self.image_meta();
+            if self.batch.len() > 1 {
+                self.apply_batch_suffix();
+            }
         }
 
         self.present();
@@ -465,6 +503,11 @@ impl State {
         self.rows.clear();
         self.hover = None;
         self.trail.clear();
+        self.batch.clear();
+        self.batch_index = 0;
+        self.zoom = None;
+        self.pan = (0, 0);
+        self.dragging = None;
         self.scroll = 0;
         self.path = None;
         self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -514,11 +557,83 @@ impl State {
     }
 
     fn step(&mut self, delta: i32) {
+        // Inside a multi-file selection the arrows walk that selection, not the
+        // folder: the user picked these files on purpose.
+        if self.batch.len() > 1 {
+            let next = self.batch_index as i32 + delta;
+            if next < 0 || next as usize >= self.batch.len() {
+                return;
+            }
+            self.batch_index = next as usize;
+            self.begin(self.batch[self.batch_index].clone());
+            return;
+        }
+
         let Some(current) = self.path.clone() else {
             return;
         };
         if let Some(next) = neighbour(&current, delta) {
             self.begin(next);
+        }
+    }
+
+    /// Wheel zoom: starting from whatever is on screen, each notch is a quarter
+    /// step, clamped so the image cannot be shrunk into a dot or blown up past
+    /// 8x its own pixels.
+    fn zoom_by(&mut self, notches: i32) {
+        if !matches!(self.content, Content::Image { .. }) || notches == 0 {
+            return;
+        }
+
+        let current = match self.zoom {
+            Some(zoom) => zoom,
+            None => self.fit_scale(),
+        };
+        let next = (current * (1.0 + 0.25 * notches as f32)).clamp(0.05, 8.0);
+        self.zoom = Some(next);
+        self.meta = self.image_meta();
+    }
+
+    /// `1` shows the picture at 100%, `0` fits it to the window again.
+    fn set_zoom(&mut self, fit: bool) {
+        if !matches!(self.content, Content::Image { .. }) {
+            return;
+        }
+        self.zoom = if fit { None } else { Some(1.0) };
+        self.pan = (0, 0);
+        self.meta = self.image_meta();
+    }
+
+    /// Scale that makes the image exactly fill the content area.
+    fn fit_scale(&self) -> f32 {
+        let Content::Image { width, height, .. } = &self.content else {
+            return 1.0;
+        };
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let area = content_area(&client, self.dpi());
+        let (fit_w, fit_h) = fit_into(
+            *width,
+            *height,
+            area.right - area.left,
+            area.bottom - area.top,
+        );
+        let sx = fit_w as f32 / (*width).max(1) as f32;
+        let sy = fit_h as f32 / (*height).max(1) as f32;
+        sx.min(sy)
+    }
+
+    fn image_meta(&self) -> String {
+        let base = self
+            .path
+            .as_deref()
+            .map(describe)
+            .unwrap_or_else(|| "图片".to_string());
+        match self.zoom {
+            None => format!("{base} · 适应窗口"),
+            Some(zoom) => format!("{base} · {}%", (zoom * 100.0).round() as i32),
         }
     }
 
@@ -1058,6 +1173,15 @@ unsafe extern "system" fn wndproc(
         WM_MOUSEWHEEL => {
             let notches = i32::from(((wparam.0 >> 16) as u16 as i16) / 120);
             with_state_mut(|state| {
+                // An image has nothing to scroll: the wheel zooms it instead.
+                if matches!(state.content, Content::Image { .. }) {
+                    state.zoom_by(notches);
+                    unsafe {
+                        let _ = InvalidateRect(Some(state.hwnd), None, false);
+                    }
+                    return;
+                }
+
                 let Some((step, total)) = state.scroll_metrics() else {
                     return;
                 };
@@ -1086,6 +1210,21 @@ unsafe extern "system" fn wndproc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
             let changed = with_state_mut(|state| {
+                // Dragging an image pans it; the offset is what the cursor moved
+                // since the last message.
+                if let Some((dx, dy)) = state.dragging {
+                    state.pan = (state.pan.0 + (x - dx), state.pan.1 + (y - dy));
+                    state.dragging = Some((x, y));
+                    unsafe {
+                        let _ = InvalidateRect(Some(state.hwnd), None, false);
+                    }
+                    return true;
+                }
+
+                if !matches!(state.content, Content::Folder { .. }) {
+                    return false;
+                }
+
                 let hovered = state
                     .rows
                     .iter()
@@ -1097,7 +1236,6 @@ unsafe extern "system" fn wndproc(
                 unsafe {
                     let _ = InvalidateRect(Some(state.hwnd), None, false);
                 }
-                let _ = x;
                 true
             })
             .unwrap_or(false);
@@ -1107,8 +1245,27 @@ unsafe extern "system" fn wndproc(
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            with_state_mut(|state| {
+                // Only a picture that is bigger than its frame is worth dragging.
+                if matches!(state.content, Content::Image { .. }) {
+                    state.dragging = Some((x, y));
+                }
+            });
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+            // A click that ends a drag belongs to the pan, not to a folder row.
+            let was_dragging =
+                with_state_mut(|state| state.dragging.take().is_some()).unwrap_or(false);
+            if was_dragging {
+                return LRESULT(0);
+            }
+
             let action = with_state(|state| {
                 state
                     .rows
@@ -1170,6 +1327,15 @@ unsafe extern "system" fn wndproc(
             .contains(&key)
             {
                 with_state_mut(|state| state.scroll_by_key(key));
+            } else if key == 0x30 || key == 0x31 {
+                // `0` fits the picture to the window, `1` shows it at 100%.
+                let fit = key == 0x30;
+                with_state_mut(|state| {
+                    state.set_zoom(fit);
+                    unsafe {
+                        let _ = InvalidateRect(Some(state.hwnd), None, false);
+                    }
+                });
             }
             LRESULT(0)
         }
@@ -1214,6 +1380,18 @@ unsafe extern "system" fn wndproc(
                     // Network work never touches the message loop.
                     std::thread::spawn(crate::update::check_for_update);
                 }
+                crate::tray::ID_THEME_SYSTEM
+                | crate::tray::ID_THEME_DARK
+                | crate::tray::ID_THEME_LIGHT => {
+                    let theme = match wparam.0 & 0xFFFF {
+                        crate::tray::ID_THEME_DARK => Theme::Dark,
+                        crate::tray::ID_THEME_LIGHT => Theme::Light,
+                        _ => Theme::System,
+                    };
+                    if crate::config::set_theme(theme) {
+                        repaint_now(hwnd);
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -1223,7 +1401,29 @@ unsafe extern "system" fn wndproc(
             PostQuitMessage(0);
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            // Windows switched between light and dark: only relevant while the
+            // user is letting us follow it.
+            if crate::config::current().theme == Theme::System && crate::theme::apply(Theme::System)
+            {
+                repaint_now(hwnd);
+            }
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+/// Repaints at once instead of waiting for the next paint message: a theme
+/// change that lands a frame late looks like a glitch.
+fn repaint_now(hwnd: HWND) {
+    unsafe {
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW,
+        );
     }
 }
 
@@ -1234,7 +1434,7 @@ fn paint(hwnd: HWND) {
 
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
-        fill(device, &client, BACKGROUND);
+        fill(device, &client, theme::current().background);
 
         with_state_mut(|state| {
             let dpi = GetDpiForWindow(hwnd).max(96);
@@ -1268,8 +1468,16 @@ fn paint(hwnd: HWND) {
 
             match &mut state.content {
                 Content::Empty => {}
-                Content::Loading => draw_centered(device, &area, "正在生成预览…", &fonts, DIM_FG),
-                Content::Message(text) => draw_centered(device, &area, text, &fonts, DIM_FG),
+                Content::Loading => draw_centered(
+                    device,
+                    &area,
+                    "正在生成预览…",
+                    &fonts,
+                    theme::current().dim_fg,
+                ),
+                Content::Message(text) => {
+                    draw_centered(device, &area, text, &fonts, theme::current().dim_fg)
+                }
                 Content::Text { body, style } if *style == TextStyle::Markdown => draw_markdown(
                     device,
                     &area,
@@ -1295,7 +1503,7 @@ fn paint(hwnd: HWND) {
                     bgra,
                     width,
                     height,
-                } => draw_image(device, &area, bgra, *width, *height),
+                } => draw_image(device, &area, bgra, *width, *height, state.zoom, state.pan),
                 Content::Folder { entries, total } => {
                     let rows = draw_folder(
                         device,
@@ -1360,7 +1568,7 @@ unsafe fn draw_header(
         right: client.right,
         bottom: header_height(dpi),
     };
-    fill(hdc, &band, HEADER_BG);
+    fill(hdc, &band, theme::current().header_bg);
 
     let pad = scale(16, dpi);
 
@@ -1375,7 +1583,7 @@ unsafe fn draw_header(
         title,
         &mut title_rect,
         fonts.title,
-        TITLE_FG,
+        theme::current().title_fg,
         DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
@@ -1391,7 +1599,7 @@ unsafe fn draw_header(
             meta,
             &mut meta_rect,
             fonts.body,
-            DIM_FG,
+            theme::current().dim_fg,
             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
@@ -1408,7 +1616,7 @@ unsafe fn draw_header(
             hint,
             &mut hint_rect,
             fonts.body,
-            DIM_FG,
+            theme::current().dim_fg,
             DT_RIGHT | DT_SINGLELINE,
         );
     }
@@ -1419,7 +1627,7 @@ unsafe fn draw_header(
         right: client.right,
         bottom: header_height(dpi),
     };
-    fill(hdc, &rule, RULE);
+    fill(hdc, &rule, theme::current().rule);
 }
 
 /// Draws the text preview: wrapped lines inside the content area, with a line
@@ -1515,7 +1723,7 @@ unsafe fn draw_text(
                 right: left + gutter - scale(10, dpi),
                 bottom: y + layout.line_height,
             };
-            SetTextColor(hdc, RULE);
+            SetTextColor(hdc, theme::current().rule);
             let label = format!("{:>width$}", first + offset + 1, width = digits);
             text_units(
                 hdc,
@@ -1531,7 +1739,7 @@ unsafe fn draw_text(
             right,
             bottom: y + layout.line_height,
         };
-        SetTextColor(hdc, BODY_FG);
+        SetTextColor(hdc, theme::current().body_fg);
 
         // Plugin text may use `label\tvalue`: the value starts on the shared
         // column so the card reads as a table even when the labels mix CJK and
@@ -1578,7 +1786,7 @@ unsafe fn draw_text(
             right: area.right + scale(8, dpi),
             bottom: area.bottom,
         };
-        fill(hdc, &track, RULE);
+        fill(hdc, &track, theme::current().rule);
 
         let thumb_height = ((viewport * viewport) / total).max(scale(28, dpi));
         let travel = (viewport - thumb_height).max(0);
@@ -1593,7 +1801,7 @@ unsafe fn draw_text(
             right: track.right,
             bottom: area.top + offset + thumb_height,
         };
-        fill(hdc, &thumb, DIM_FG);
+        fill(hdc, &thumb, theme::current().dim_fg);
     }
 }
 
@@ -1777,7 +1985,7 @@ unsafe fn draw_markdown(
                     right,
                     bottom: y + line.height / 2 + scale(1, dpi).max(1),
                 };
-                fill(hdc, &rule, RULE);
+                fill(hdc, &rule, theme::current().rule);
                 y += line.height;
                 continue;
             }
@@ -1796,14 +2004,14 @@ unsafe fn draw_markdown(
                     right: area.right,
                     bottom: y + line.height + if last { scale(6, dpi) } else { 0 },
                 };
-                fill(hdc, &band, CODE_BG);
+                fill(hdc, &band, theme::current().code_bg);
                 let bar = RECT {
                     left: area.left,
                     top: band.top,
                     right: area.left + scale(2, dpi),
                     bottom: band.bottom,
                 };
-                fill(hdc, &bar, ACCENT);
+                fill(hdc, &bar, theme::current().accent);
             }
             markdown::Kind::Quote => {
                 let bar = RECT {
@@ -1812,7 +2020,7 @@ unsafe fn draw_markdown(
                     right: line_left + scale(2, dpi),
                     bottom: y + line.height - scale(2, dpi),
                 };
-                fill(hdc, &bar, RULE);
+                fill(hdc, &bar, theme::current().rule);
             }
             markdown::Kind::Table { header } => {
                 // A hairline under the header row is what makes a padded grid
@@ -1824,7 +2032,7 @@ unsafe fn draw_markdown(
                         right,
                         bottom: y + line.height - scale(6, dpi) + scale(1, dpi).max(1),
                     };
-                    fill(hdc, &rule, RULE);
+                    fill(hdc, &rule, theme::current().rule);
                 }
             }
             _ => {}
@@ -1844,9 +2052,9 @@ unsafe fn draw_markdown(
 
         if let Some(marker) = marker {
             let marker_color = if matches!(line.kind, markdown::Kind::Task(false)) {
-                RULE
+                theme::current().rule
             } else {
-                ACCENT
+                theme::current().accent
             };
             let mut rect = RECT {
                 left: x,
@@ -1893,7 +2101,7 @@ unsafe fn draw_markdown(
                 _ => font,
             };
             let span_color = match span {
-                markdown::Span::Code => ACCENT,
+                markdown::Span::Code => theme::current().accent,
                 _ => color,
             };
 
@@ -1918,7 +2126,7 @@ unsafe fn draw_markdown(
             right: area.right + scale(8, dpi),
             bottom: area.bottom,
         };
-        fill(hdc, &track, RULE);
+        fill(hdc, &track, theme::current().rule);
 
         let thumb_height = ((viewport * viewport) / layout.total).max(scale(28, dpi));
         let travel = (viewport - thumb_height).max(0);
@@ -1930,22 +2138,22 @@ unsafe fn draw_markdown(
             right: track.right,
             bottom: area.top + offset + thumb_height,
         };
-        fill(hdc, &thumb, DIM_FG);
+        fill(hdc, &thumb, theme::current().dim_fg);
     }
 }
 
 fn style_for_kind(kind: markdown::Kind, fonts: &Fonts) -> (HFONT, COLORREF) {
     match kind {
-        markdown::Kind::H1 => (fonts.h1, TITLE_FG),
-        markdown::Kind::H2 => (fonts.h2, TITLE_FG),
-        markdown::Kind::H3 => (fonts.h3, TITLE_FG),
-        markdown::Kind::Quote => (fonts.body, DIM_FG),
-        markdown::Kind::Code => (fonts.mono, BODY_FG),
+        markdown::Kind::H1 => (fonts.h1, theme::current().title_fg),
+        markdown::Kind::H2 => (fonts.h2, theme::current().title_fg),
+        markdown::Kind::H3 => (fonts.h3, theme::current().title_fg),
+        markdown::Kind::Quote => (fonts.body, theme::current().dim_fg),
+        markdown::Kind::Code => (fonts.mono, theme::current().body_fg),
         // Cells are padded with spaces, which only line up in a fixed-cell
         // face; the header row is the only thing that differs in colour.
-        markdown::Kind::Table { header: true } => (fonts.grid, TITLE_FG),
-        markdown::Kind::Table { header: false } => (fonts.grid, BODY_FG),
-        _ => (fonts.body, BODY_FG),
+        markdown::Kind::Table { header: true } => (fonts.grid, theme::current().title_fg),
+        markdown::Kind::Table { header: false } => (fonts.grid, theme::current().body_fg),
+        _ => (fonts.body, theme::current().body_fg),
     }
 }
 
@@ -2365,19 +2573,54 @@ unsafe fn draw_centered(hdc: HDC, area: &RECT, text: &str, fonts: &Fonts, color:
     );
 }
 
-unsafe fn draw_image(hdc: HDC, area: &RECT, bgra: &[u8], width: i32, height: i32) {
-    let (draw_w, draw_h) = fit_into(
+unsafe fn draw_image(
+    hdc: HDC,
+    area: &RECT,
+    bgra: &[u8],
+    width: i32,
+    height: i32,
+    zoom: Option<f32>,
+    pan: (i32, i32),
+) {
+    let (fit_w, fit_h) = fit_into(
         width,
         height,
         area.right - area.left,
         area.bottom - area.top,
     );
-    if draw_w <= 0 || draw_h <= 0 {
+    if fit_w <= 0 || fit_h <= 0 {
         return;
     }
 
-    let x = area.left + ((area.right - area.left) - draw_w) / 2;
-    let y = area.top + ((area.bottom - area.top) - draw_h) / 2;
+    // `None` means fit the window; a value other than that scales the picture's
+    // own pixels, which is what the wheel and the `1` key set.
+    let (draw_w, draw_h) = match zoom {
+        None => (fit_w, fit_h),
+        Some(zoom) => (
+            ((width as f32 * zoom) as i32).max(1),
+            ((height as f32 * zoom) as i32).max(1),
+        ),
+    };
+
+    let mut x = area.left + ((area.right - area.left) - draw_w) / 2 + pan.0;
+    let mut y = area.top + ((area.bottom - area.top) - draw_h) / 2 + pan.1;
+
+    // Keep the picture from being dragged off the content area entirely.
+    if draw_w > area.right - area.left {
+        x = x.clamp(area.right - draw_w, area.left);
+    } else {
+        x = area.left + ((area.right - area.left) - draw_w) / 2;
+    }
+    if draw_h > area.bottom - area.top {
+        y = y.clamp(area.bottom - draw_h, area.top);
+    } else {
+        y = area.top + ((area.bottom - area.top) - draw_h) / 2;
+    }
+
+    // Clip to the content area: a zoomed picture must not paint over the title
+    // band.
+    let clip = SaveDC(hdc);
+    let _ = IntersectClipRect(hdc, area.left, area.top, area.right, area.bottom);
 
     let mut info = BITMAPINFO::default();
     info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -2434,7 +2677,11 @@ unsafe fn draw_image(hdc: HDC, area: &RECT, bgra: &[u8], width: i32, height: i32
             bottom: y + draw_h,
         },
     ] {
-        fill(hdc, &edge, RULE);
+        fill(hdc, &edge, theme::current().rule);
+    }
+
+    if clip != 0 {
+        let _ = RestoreDC(hdc, clip);
     }
 }
 
@@ -2461,7 +2708,7 @@ unsafe fn draw_folder(
         &format!("{total} 个项目"),
         &mut summary,
         fonts.title,
-        ACCENT,
+        theme::current().accent,
         DT_LEFT | DT_SINGLELINE,
     );
 
@@ -2477,7 +2724,7 @@ unsafe fn draw_folder(
             "单击文件夹进入 · Backspace 返回",
             &mut hint,
             fonts.body,
-            DIM_FG,
+            theme::current().dim_fg,
             DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
@@ -2495,7 +2742,7 @@ unsafe fn draw_folder(
             bottom: y + row_height,
         };
         if hover == Some(rows.len()) {
-            fill(hdc, &rect, HEADER_BG);
+            fill(hdc, &rect, theme::current().header_bg);
         }
         let mut row = RECT {
             left: rect.left + scale(4, dpi),
@@ -2506,7 +2753,7 @@ unsafe fn draw_folder(
             "←   ..",
             &mut row,
             fonts.body,
-            ACCENT,
+            theme::current().accent,
             DT_LEFT | DT_SINGLELINE,
         );
         rows.push(FolderRow {
@@ -2532,7 +2779,7 @@ unsafe fn draw_folder(
         // Both kinds of row are clickable: a directory walks in, a file is
         // previewed in place.
         if hover == Some(rows.len()) {
-            fill(hdc, &rect, HEADER_BG);
+            fill(hdc, &rect, theme::current().header_bg);
         }
         rows.push(FolderRow {
             top: rect.top,
@@ -2554,7 +2801,11 @@ unsafe fn draw_folder(
             &format!("{marker}   {name}"),
             &mut row,
             fonts.body,
-            if *is_dir { TITLE_FG } else { DIM_FG },
+            if *is_dir {
+                theme::current().title_fg
+            } else {
+                theme::current().dim_fg
+            },
             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
@@ -2573,7 +2824,7 @@ unsafe fn draw_folder(
             &format!("还有 {} 项未列出", total - entries.len()),
             &mut more,
             fonts.body,
-            DIM_FG,
+            theme::current().dim_fg,
             DT_LEFT | DT_SINGLELINE,
         );
     }

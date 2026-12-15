@@ -2,6 +2,8 @@
 //!
 //! Layout of the crate:
 //!
+//! * [`config`] - the settings file under `%LOCALAPPDATA%\peekrs`;
+//! * [`theme`] - dark, light, or follow Windows;
 //! * [`app`] - process setup, single instance, message loop;
 //! * [`hook`] - the low level space bar hook and its filters;
 //! * [`selection`] - reads the selected item out of the shell;
@@ -15,12 +17,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod config;
 mod hook;
 mod host;
 mod log;
 mod markdown;
 mod render;
 mod selection;
+mod theme;
 mod tray;
 mod update;
 mod window;

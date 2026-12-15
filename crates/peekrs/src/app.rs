@@ -10,7 +10,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, MessageBoxW, TranslateMessage,
+    DispatchMessageW, FindWindowW, GetForegroundWindow, GetMessageW, MessageBoxW, TranslateMessage,
     MB_ICONERROR, MB_OK, MSG,
 };
 
@@ -39,11 +39,23 @@ pub fn run() -> Result<(), String> {
         .unwrap_or(false)
     {
         let foreground = unsafe { GetForegroundWindow() };
+        let selected = crate::selection::selected_paths(foreground);
+        // Run from a console, the foreground window is the console - so also
+        // report what the first Explorer window has selected, which is what the
+        // user was actually asking about.
+        let cabinet = if hook::is_explorer_window(foreground) {
+            String::from("（前台就是资源管理器）")
+        } else {
+            let window = unsafe { FindWindowW(w!("CabinetWClass"), None) }.unwrap_or_default();
+            let paths = crate::selection::selected_paths(window);
+            format!("\n资源管理器选中项（{} 个）={:?}", paths.len(), paths)
+        };
         let report = format!(
-            "{}\n前台={:p}\n选中项={:?}\n桌面选中项={:?}\n{}\n",
+            "{}\n前台={:p}\n选中项（{} 个）={:?}{cabinet}\n桌面选中项={:?}\n{}\n",
             hook::gate_report(foreground),
             foreground.0,
-            crate::selection::selected_path(foreground),
+            selected.len(),
+            selected,
             crate::selection::desktop_selection(),
             crate::selection::desktop_diagnostics()
         );
@@ -57,14 +69,21 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     };
 
+    // Before the window exists: the first paint should already be the right
+    // colour, not a dark flash on a light desktop.
+    let config = crate::config::init();
+    crate::log::write(&format!("外观：{}", config.theme.as_str()));
+
     let host = Host::load();
     window::init(host)?;
     hook::install();
 
     // `peekrs <file>` previews one file and stays resident, which is what makes
-    // the window testable without a shell running.
-    if let Some(argument) = std::env::args_os().nth(1) {
-        window::show_path(PathBuf::from(argument));
+    // the window testable without a shell running. Several paths behave like a
+    // multi-file selection: the arrows walk them.
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if !paths.is_empty() {
+        window::show_paths(paths);
     }
 
     message_loop();
