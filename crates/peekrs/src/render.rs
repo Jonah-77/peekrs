@@ -24,12 +24,52 @@ pub enum Rendered {
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 80 * 1024 * 1024;
 
-/// Tries pictures, then text; `None` means "nothing to show".
+/// Tries folders, then pictures, then text; `None` means "nothing to show".
 pub fn builtin(path: &Path) -> Option<Rendered> {
+    if let Some(rendered) = try_folder(path) {
+        return Some(rendered);
+    }
     if let Some(rendered) = try_image(path) {
         return Some(rendered);
     }
     try_text(path)
+}
+
+/// A folder has no contents to decode, but "nothing here" is a worse answer than
+/// saying what it is.
+fn try_folder(path: &Path) -> Option<Rendered> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_dir() {
+        return None;
+    }
+
+    let mut entries: Vec<_> = std::fs::read_dir(path)
+        .ok()?
+        .flatten()
+        .map(|entry| {
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            (entry.file_name().to_string_lossy().into_owned(), is_dir)
+        })
+        .collect();
+
+    entries.sort_by_key(|(name, is_dir)| (!*is_dir, name.to_lowercase()));
+
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+
+    let mut body = format!("📁 {name}\n{} 个项目\n\n", entries.len());
+    for (entry, is_dir) in entries.iter().take(40).cloned() {
+        body.push_str(if is_dir { "  📁 " } else { "  · " });
+        body.push_str(&entry);
+        body.push('\n');
+    }
+    if entries.len() > 40 {
+        body.push_str(&format!("\n…另外 {} 项未列出", entries.len() - 40));
+    }
+
+    Some(Rendered::Text(body))
 }
 
 fn try_image(path: &Path) -> Option<Rendered> {

@@ -63,8 +63,20 @@ pub fn add(window: HWND, icon: HICON) {
     // SAFETY: `data` lives for the call and matches the struct revision the
     // shell expects.
     unsafe {
-        if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-            crate::log::write("托盘图标添加失败，只能从任务管理器退出");
+        // Explorer is not always ready to take icons right after logon or a
+        // restart, and a silent failure would leave the user unable to quit.
+        for attempt in 0..5 {
+            if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+                return;
+            }
+
+            let error = windows::Win32::Foundation::GetLastError();
+            if attempt == 4 {
+                crate::log::write(&format!(
+                    "托盘图标添加失败（{error:?}），只能从任务管理器退出"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
 }

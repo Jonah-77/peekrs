@@ -40,9 +40,12 @@ pub fn run() -> Result<(), String> {
     {
         let foreground = unsafe { GetForegroundWindow() };
         let report = format!(
-            "{}\n选中项={:?}\n",
+            "{}\n前台={:p}\n选中项={:?}\n桌面选中项={:?}\n{}\n",
             hook::gate_report(foreground),
-            crate::selection::selected_path(foreground)
+            foreground.0,
+            crate::selection::selected_path(foreground),
+            crate::selection::desktop_selection(),
+            crate::selection::desktop_diagnostics()
         );
         let _ = std::fs::write(std::env::temp_dir().join("peekrs-probe.txt"), &report);
         crate::log::write(&format!("probe: {report}"));

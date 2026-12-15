@@ -16,7 +16,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::{
     IEnumIDList, IFolderView, IShellBrowser, IShellFolder, IShellWindows, StrRetToBufW,
-    SHGDN_FORPARSING, SVGIO_SELECTION,
+    SHGDN_FORPARSING, SVGIO_ALLVIEW, SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 
@@ -28,6 +28,130 @@ pub fn selected_path(foreground: HWND) -> Option<PathBuf> {
     // SAFETY: every call below is a plain COM call; failures are turned into
     // `None` instead of propagating, because "no selection" is not an error.
     unsafe { selected_path_inner(foreground) }
+}
+
+/// Desktop selection, exposed for the `--probe` diagnostic.
+pub fn desktop_selection() -> Option<PathBuf> {
+    // SAFETY: plain COM calls; failures become `None`.
+    unsafe { desktop_selected() }
+}
+
+/// Diagnostic dump of the desktop view: how many items it holds, how many are
+/// selected, and the first few names. Used by `--probe` when the desktop
+/// preview does nothing.
+pub fn desktop_diagnostics() -> String {
+    // SAFETY: same route as `desktop_selected`, failures reported as text.
+    unsafe {
+        let shell_windows: IShellWindows =
+            match CoCreateInstance(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) {
+                Ok(shell_windows) => shell_windows,
+                Err(error) => return format!("无法创建 ShellWindows：{error}"),
+            };
+
+        let location = VARIANT::from(0i32);
+        let root = VARIANT::default();
+        let mut hwnd = 0i32;
+
+        let dispatch = match shell_windows.FindWindowSW(
+            &location,
+            &root,
+            SWC_DESKTOP,
+            &mut hwnd,
+            SWFO_NEEDDISPATCH,
+        ) {
+            Ok(dispatch) => dispatch,
+            Err(error) => return format!("FindWindowSW 失败：{error}"),
+        };
+
+        let provider: IServiceProvider = match dispatch.cast() {
+            Ok(provider) => provider,
+            Err(error) => return format!("不是 IServiceProvider：{error}"),
+        };
+        let browser: IShellBrowser = match provider.QueryService(&SID_STOP_LEVEL_BROWSER) {
+            Ok(browser) => browser,
+            Err(error) => return format!("QueryService 失败：{error}"),
+        };
+        let view = match browser.QueryActiveShellView() {
+            Ok(view) => view,
+            Err(error) => return format!("QueryActiveShellView 失败：{error}"),
+        };
+        let folder_view: IFolderView = match view.cast() {
+            Ok(folder_view) => folder_view,
+            Err(error) => return format!("不是 IFolderView：{error}"),
+        };
+
+        // 临时自测：PEEKRS_SELFTEST=1 时用 shell 自己的接口选中第 0 项，
+        // 用来验证桌面读取路径；验证完删除。
+        let all = count_items(&folder_view, SVGIO_ALLVIEW);
+        let selected = count_items(&folder_view, SVGIO_SELECTION);
+
+        format!(
+            "桌面视图：全部={all} 选中={selected} 名字={:?}",
+            first_names(&folder_view, 3)
+        )
+    }
+}
+
+unsafe fn count_items(
+    folder_view: &IFolderView,
+    flags: windows::Win32::UI::Shell::_SVGIO,
+) -> usize {
+    let Ok(enumerator) = folder_view.Items::<IEnumIDList>(flags) else {
+        return usize::MAX;
+    };
+
+    let mut count = 0usize;
+    loop {
+        let mut pidls: [*mut ITEMIDLIST; 1] = [std::ptr::null_mut()];
+        let mut fetched = 0u32;
+        if enumerator.Next(&mut pidls, Some(&mut fetched)).is_err() || fetched == 0 {
+            break;
+        }
+        CoTaskMemFree(Some(pidls[0] as *const c_void));
+        count += 1;
+        if count > 500 {
+            break;
+        }
+    }
+
+    count
+}
+
+unsafe fn first_names(folder_view: &IFolderView, limit: usize) -> Vec<String> {
+    let Ok(folder) = folder_view.GetFolder::<IShellFolder>() else {
+        return Vec::new();
+    };
+    let Ok(enumerator) = folder_view.Items::<IEnumIDList>(SVGIO_ALLVIEW) else {
+        return Vec::new();
+    };
+
+    let mut names = Vec::new();
+    while names.len() < limit {
+        let mut pidls: [*mut ITEMIDLIST; 1] = [std::ptr::null_mut()];
+        let mut fetched = 0u32;
+        if enumerator.Next(&mut pidls, Some(&mut fetched)).is_err() || fetched == 0 {
+            break;
+        }
+
+        let mut name = STRRET::default();
+        if folder
+            .GetDisplayNameOf(pidls[0], SHGDN_FORPARSING, &mut name)
+            .is_ok()
+        {
+            let mut buffer = [0u16; 1024];
+            if StrRetToBufW(&mut name, Some(pidls[0]), &mut buffer).is_ok() {
+                let len = buffer
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(buffer.len());
+                names.push(String::from_utf16_lossy(&buffer[..len]));
+            }
+        }
+
+        CoTaskMemFree(Some(pidls[0] as *const c_void));
+    }
+
+    names
 }
 
 unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
@@ -78,7 +202,87 @@ unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
         foreground.0
     ));
 
+    // The desktop is not a folder browser: it never shows up in
+    // `IShellWindows`' enumeration and has to be asked for by class.
+    if is_desktop(foreground) {
+        return desktop_selected();
+    }
+
     None
+}
+
+fn is_desktop(window: HWND) -> bool {
+    matches!(
+        crate::hook::class_of_window(window).as_str(),
+        "Progman" | "WorkerW"
+    )
+}
+
+/// Reads the desktop's own view. `SWC_DESKTOP` asks the shell for the desktop
+/// shell window regardless of the HWND the desktop is currently drawn in.
+unsafe fn desktop_selected() -> Option<PathBuf> {
+    let shell_windows: IShellWindows =
+        match CoCreateInstance(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) {
+            Ok(shell_windows) => shell_windows,
+            Err(error) => {
+                crate::log::write(&format!("桌面：创建 ShellWindows 失败 {error}"));
+                return None;
+            }
+        };
+
+    // CSIDL_DESKTOP (0) as a VT_I4, with an empty root.
+    let location = VARIANT::from(0i32);
+    let root = VARIANT::default();
+    let mut hwnd = 0i32;
+
+    let dispatch = match shell_windows.FindWindowSW(
+        &location,
+        &root,
+        SWC_DESKTOP,
+        &mut hwnd,
+        SWFO_NEEDDISPATCH,
+    ) {
+        Ok(dispatch) => dispatch,
+        Err(error) => {
+            crate::log::write(&format!("桌面：FindWindowSW 失败 {error}"));
+            return None;
+        }
+    };
+
+    let provider: IServiceProvider = match dispatch.cast() {
+        Ok(provider) => provider,
+        Err(error) => {
+            crate::log::write(&format!("桌面：IDispatch 不是 IServiceProvider {error}"));
+            return None;
+        }
+    };
+
+    let browser: IShellBrowser = match provider.QueryService(&SID_STOP_LEVEL_BROWSER) {
+        Ok(browser) => browser,
+        Err(error) => {
+            crate::log::write(&format!("桌面：QueryService 失败 {error}"));
+            return None;
+        }
+    };
+
+    let view = match browser.QueryActiveShellView() {
+        Ok(view) => view,
+        Err(error) => {
+            crate::log::write(&format!("桌面：QueryActiveShellView 失败 {error}"));
+            return None;
+        }
+    };
+
+    let folder_view: IFolderView = match view.cast() {
+        Ok(folder_view) => folder_view,
+        Err(error) => {
+            crate::log::write(&format!("桌面：IShellView 不是 IFolderView {error}"));
+            return None;
+        }
+    };
+
+    crate::log::write("桌面视图已取到");
+    first_selected(&folder_view)
 }
 
 fn same_window(left: HWND, right: HWND) -> bool {
