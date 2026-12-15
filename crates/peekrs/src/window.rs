@@ -29,10 +29,10 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetMonitorInfoW, GetStockObject, GetTextExtentExPointW, GetTextExtentPoint32W, GetTextMetricsW,
-    InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor,
-    StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS,
+    InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetStretchBltMode,
+    SetTextColor, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS,
     DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
     FONT_QUALITY, HALFTONE, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -118,6 +118,8 @@ enum RowAction {
     Up,
     /// Descend into a sub folder.
     Enter(String),
+    /// Preview the file in place.
+    Open(String),
 }
 
 /// One clickable row, with the rectangle it occupied on the last paint.
@@ -483,6 +485,26 @@ impl State {
         self.begin(target);
     }
 
+    /// Opens a row of the folder card: a directory is walked into, a file is
+    /// previewed in place - and either way the folder stays on the trail, so
+    /// Backspace comes back to this listing.
+    fn open(&mut self, name: &str) {
+        let Some(current) = self.path.clone() else {
+            return;
+        };
+        let target = current.join(name);
+        if target.is_dir() {
+            self.enter(name);
+            return;
+        }
+        if !target.is_file() {
+            return;
+        }
+
+        self.trail.push(current);
+        self.begin(target);
+    }
+
     /// Goes back to the folder the current preview was opened from.
     fn up(&mut self) {
         let Some(parent) = self.trail.pop() else {
@@ -510,8 +532,33 @@ impl State {
         self.text = None;
         self.rich = None;
 
-        let (width, height) = fit_size(&self.content, self.dpi(), !self.trail.is_empty());
+        // Markdown is laid out here as well as in `paint`: the result is both
+        // the window height (a three-line note should not open a screen-tall
+        // window) and the cache the paint pass reuses.
+        let mut measured: Option<RichLines> = None;
+        if let Content::Text { body, style } = &self.content {
+            if *style == TextStyle::Markdown {
+                let dpi = self.dpi();
+                let width = scale(880, dpi) - 2 * scale(16, dpi);
+                unsafe {
+                    let hdc = GetDC(Some(self.hwnd));
+                    if !hdc.is_invalid() {
+                        measured = Some(layout_markdown(hdc, body, width, dpi, &self.fonts));
+                        let _ = ReleaseDC(Some(self.hwnd), hdc);
+                    }
+                }
+            }
+        }
+
+        let (width, height) = fit_size(
+            &self.content,
+            self.dpi(),
+            !self.trail.is_empty(),
+            measured.as_ref().map(|layout| layout.total),
+        );
         let (x, y) = centered(width, height);
+
+        self.rich = measured;
 
         unsafe {
             let _ = SetWindowPos(
@@ -707,7 +754,12 @@ fn neighbour(current: &Path, delta: i32) -> Option<PathBuf> {
     Some(files[target as usize].clone())
 }
 
-fn fit_size(content: &Content, dpi: u32, can_go_up: bool) -> (i32, i32) {
+fn fit_size(
+    content: &Content,
+    dpi: u32,
+    can_go_up: bool,
+    markdown_height: Option<i32>,
+) -> (i32, i32) {
     let (_, _, work_w, work_h) = work_area();
     let max_w = (work_w as f32 * 0.86) as i32;
     let max_h = (work_h as f32 * 0.86) as i32;
@@ -741,9 +793,19 @@ fn fit_size(content: &Content, dpi: u32, can_go_up: bool) -> (i32, i32) {
                 TextStyle::Markdown => 880,
                 _ => 1000,
             };
+
+            // Markdown already knows how tall it is: the header band, the
+            // content padding and the laid-out lines, and nothing else.
+            if let (TextStyle::Markdown, Some(total)) = (style, markdown_height) {
+                // Header + the 10 px above and 12 px below the content area,
+                // plus a hairline of slack so the scroll bar stays off a
+                // document that fits exactly.
+                let height = header_height(dpi) + scale(22, dpi) + total + scale(2, dpi);
+                return clamp(scale(width, dpi), height.max(scale(240, dpi)));
+            }
+
             // A plugin card is a handful of lines; opening a screen-filling
-            // window for them would be mostly empty, so the height follows the
-            // line count instead of the fixed page height.
+            // window for it would be mostly empty.
             let height = if *style == TextStyle::Preformatted {
                 let lines = body.lines().count().max(1) as i32;
                 (64 + 10 + 24 + lines * 26 + 16).min(660)
@@ -1057,6 +1119,9 @@ unsafe extern "system" fn wndproc(
                 Some(RowAction::Enter(name)) => {
                     with_state_mut(|state| state.enter(&name));
                 }
+                Some(RowAction::Open(name)) => {
+                    with_state_mut(|state| state.open(&name));
+                }
                 None => {}
             }
             LRESULT(0)
@@ -1169,12 +1234,22 @@ fn paint(hwnd: HWND) {
             let dpi = GetDpiForWindow(hwnd).max(96);
 
             if !matches!(state.content, Content::Empty) {
+                // A file opened from the folder card keeps that folder on the
+                // trail; saying so is the only way to discover Backspace here.
+                let hint = if !state.trail.is_empty()
+                    && !matches!(state.content, Content::Folder { .. })
+                {
+                    Some("Backspace 返回文件夹")
+                } else {
+                    None
+                };
                 draw_header(
                     device,
                     &client,
                     dpi,
                     &state.title,
                     &state.meta,
+                    hint,
                     &state.fonts,
                 );
             }
@@ -1264,7 +1339,15 @@ unsafe fn text_out(
     height
 }
 
-unsafe fn draw_header(hdc: HDC, client: &RECT, dpi: u32, title: &str, meta: &str, fonts: &Fonts) {
+unsafe fn draw_header(
+    hdc: HDC,
+    client: &RECT,
+    dpi: u32,
+    title: &str,
+    meta: &str,
+    hint: Option<&str>,
+    fonts: &Fonts,
+) {
     let band = RECT {
         left: 0,
         top: 0,
@@ -1304,6 +1387,23 @@ unsafe fn draw_header(hdc: HDC, client: &RECT, dpi: u32, title: &str, meta: &str
             fonts.body,
             DIM_FG,
             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    }
+
+    if let Some(hint) = hint {
+        let mut hint_rect = RECT {
+            left: client.right - scale(320, dpi),
+            top: scale(34, dpi),
+            right: client.right - pad,
+            bottom: scale(56, dpi),
+        };
+        text_out(
+            hdc,
+            hint,
+            &mut hint_rect,
+            fonts.body,
+            DIM_FG,
+            DT_RIGHT | DT_SINGLELINE,
         );
     }
 
@@ -1708,6 +1808,19 @@ unsafe fn draw_markdown(
                 };
                 fill(hdc, &bar, RULE);
             }
+            markdown::Kind::Table { header } => {
+                // A hairline under the header row is what makes a padded grid
+                // read as a table and not as an aligned paragraph.
+                if header {
+                    let rule = RECT {
+                        left,
+                        top: y + line.height - scale(6, dpi),
+                        right,
+                        bottom: y + line.height - scale(6, dpi) + scale(1, dpi).max(1),
+                    };
+                    fill(hdc, &rule, RULE);
+                }
+            }
             _ => {}
         }
 
@@ -1724,15 +1837,40 @@ unsafe fn draw_markdown(
             };
 
         if let Some(marker) = marker {
+            let marker_color = if matches!(line.kind, markdown::Kind::Task(false)) {
+                RULE
+            } else {
+                ACCENT
+            };
             let mut rect = RECT {
                 left: x,
                 top: y,
                 right,
                 bottom: y + line.height,
             };
-            draw_run(hdc, &marker, font, ACCENT, &mut rect);
+            draw_run(hdc, &marker, font, marker_color, &mut rect);
             x += measure(hdc, &marker, font) + scale(6, dpi);
             // The marker was drawn with the body face; the text follows it.
+        }
+
+        // A table row is one pre-padded string in a fixed-cell face, so it is
+        // drawn whole: per-span runs would break the column alignment.
+        if matches!(line.kind, markdown::Kind::Table { .. }) {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("  ");
+            let mut rect = RECT {
+                left: x,
+                top: y,
+                right,
+                bottom: y + line.height,
+            };
+            draw_run(hdc, &text, font, color, &mut rect);
+            y += line.height;
+            continue;
         }
 
         for (span, text) in &line.spans {
@@ -1797,6 +1935,10 @@ fn style_for_kind(kind: markdown::Kind, fonts: &Fonts) -> (HFONT, COLORREF) {
         markdown::Kind::H3 => (fonts.h3, TITLE_FG),
         markdown::Kind::Quote => (fonts.body, DIM_FG),
         markdown::Kind::Code => (fonts.mono, BODY_FG),
+        // Cells are padded with spaces, which only line up in a fixed-cell
+        // face; the header row is the only thing that differs in colour.
+        markdown::Kind::Table { header: true } => (fonts.grid, TITLE_FG),
+        markdown::Kind::Table { header: false } => (fonts.grid, BODY_FG),
         _ => (fonts.body, BODY_FG),
     }
 }
@@ -1805,6 +1947,8 @@ fn marker_for(kind: &markdown::Kind) -> Option<String> {
     match kind {
         markdown::Kind::Bullet => Some("•".to_string()),
         markdown::Kind::Numbered(number) => Some(format!("{number}.")),
+        markdown::Kind::Task(true) => Some("☑".to_string()),
+        markdown::Kind::Task(false) => Some("☐".to_string()),
         _ => None,
     }
 }
@@ -1841,8 +1985,41 @@ unsafe fn measure(hdc: HDC, text: &str, font: HFONT) -> i32 {
 unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fonts) -> RichLines {
     let mut lines: Vec<VisLine> = Vec::new();
     let mut total = 0;
+    let parsed = markdown::parse(body);
+    let mut index = 0;
 
-    for source in markdown::parse(body) {
+    while index < parsed.len() {
+        // A table is laid out as a whole: the columns are only known once every
+        // row in the block has been read.
+        if matches!(parsed[index].kind, markdown::Kind::Table { .. }) {
+            let mut end = index;
+            while end < parsed.len() && matches!(parsed[end].kind, markdown::Kind::Table { .. }) {
+                end += 1;
+            }
+            let (font, _) = style_for_kind(markdown::Kind::Table { header: false }, fonts);
+            let height = font_height(font) + scale(8, dpi);
+            for (row, text) in table_rows(hdc, &parsed[index..end], width, fonts)
+                .into_iter()
+                .enumerate()
+            {
+                let header = row == 0
+                    && matches!(parsed[index].kind, markdown::Kind::Table { header: true });
+                total += height;
+                lines.push(VisLine {
+                    kind: markdown::Kind::Table { header },
+                    indent: 0,
+                    pad: 0,
+                    height,
+                    spans: vec![(markdown::Span::Text, text)],
+                });
+            }
+            index = end;
+            continue;
+        }
+
+        let source = &parsed[index];
+        index += 1;
+
         let (font, _) = style_for_kind(source.kind, fonts);
         let px = font_height(font);
         let height = match source.kind {
@@ -1895,17 +2072,17 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
             wrap_spans(hdc, &source.spans, available, font, fonts)
         };
 
-        for (index, spans) in wrapped.into_iter().enumerate() {
+        for (part, spans) in wrapped.into_iter().enumerate() {
             total += height;
             lines.push(VisLine {
-                kind: if index == 0 {
+                kind: if part == 0 {
                     source.kind
                 } else {
                     // Continuation lines lose the bullet/number marker, so they
                     // take over its width to keep the text flush.
                     markdown::Kind::Body
                 },
-                indent: if index == 0 {
+                indent: if part == 0 {
                     indent
                 } else {
                     indent + marker_width
@@ -1929,13 +2106,19 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
             markdown::Kind::Quote => 12,
             markdown::Kind::Rule => 16,
             markdown::Kind::Code => 8,
+            markdown::Kind::Table { header: true } => 14,
             _ => 0,
         };
-        // Within a quote or a code block the padding only belongs at the top.
+        // Within a quote, a code block or a table the padding only belongs at
+        // the top.
         let same_block = matches!(
             (previous, line.kind),
             (Some(markdown::Kind::Code), markdown::Kind::Code)
                 | (Some(markdown::Kind::Quote), markdown::Kind::Quote)
+                | (
+                    Some(markdown::Kind::Table { .. }),
+                    markdown::Kind::Table { .. }
+                )
         );
         let after_block = matches!(
             previous,
@@ -1959,6 +2142,87 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
         total,
         lines,
     }
+}
+
+/// Lays a pipe table out as pre-padded rows: one string per row, cells padded
+/// to the widest cell of their column. The face used for tables is fixed-cell
+/// with a two-cell East Asian glyph, so space counting is enough to align; the
+/// columns are squeezed evenly if the table would not fit the width.
+unsafe fn table_rows(hdc: HDC, rows: &[markdown::Line], width: i32, fonts: &Fonts) -> Vec<String> {
+    let columns = rows.iter().map(|row| row.spans.len()).max().unwrap_or(0);
+    if columns == 0 {
+        return Vec::new();
+    }
+
+    let mut widths = vec![0usize; columns];
+    for row in rows {
+        for (column, (_, text)) in row.spans.iter().enumerate() {
+            widths[column] = widths[column].max(display_width(text));
+        }
+    }
+
+    const GAP: usize = 2;
+    let unit = measure(hdc, "0", fonts.grid).max(1);
+    let budget = ((width / unit) as usize).saturating_sub(GAP * (columns - 1));
+    // Shrink the widest column first, so a long note does not flatten a column
+    // of numbers.
+    while widths.iter().sum::<usize>() > budget {
+        let Some((widest, _)) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, width)| **width > 4)
+            .max_by_key(|(_, width)| **width)
+        else {
+            break;
+        };
+        widths[widest] -= 1;
+    }
+
+    rows.iter()
+        .map(|row| {
+            let mut text = String::new();
+            for (column, width) in widths.iter().enumerate().take(columns) {
+                if column > 0 {
+                    text.push_str(&" ".repeat(GAP));
+                }
+                let cell = row
+                    .spans
+                    .get(column)
+                    .map(|(_, cell)| cell.as_str())
+                    .unwrap_or("");
+                text.push_str(cell);
+                text.push_str(&" ".repeat(width.saturating_sub(display_width(cell))));
+            }
+            text.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// Cells a string takes in a fixed-cell face with two-cell CJK glyphs.
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|ch| match wide_char(ch) {
+            true => 2,
+            false => 1,
+        })
+        .sum()
+}
+
+fn wide_char(ch: char) -> bool {
+    let code = ch as u32;
+    matches!(code,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x3FFFD)
 }
 
 /// Greedy wrap across spans: measure with the span's own face so bold and code
@@ -2259,16 +2523,20 @@ unsafe fn draw_folder(
             bottom: y + row_height,
         };
 
-        if *is_dir {
-            if hover == Some(rows.len()) {
-                fill(hdc, &rect, HEADER_BG);
-            }
-            rows.push(FolderRow {
-                top: rect.top,
-                bottom: rect.bottom,
-                action: RowAction::Enter(name.clone()),
-            });
+        // Both kinds of row are clickable: a directory walks in, a file is
+        // previewed in place.
+        if hover == Some(rows.len()) {
+            fill(hdc, &rect, HEADER_BG);
         }
+        rows.push(FolderRow {
+            top: rect.top,
+            bottom: rect.bottom,
+            action: if *is_dir {
+                RowAction::Enter(name.clone())
+            } else {
+                RowAction::Open(name.clone())
+            },
+        });
 
         let marker = if *is_dir { "▸" } else { "·" };
         let mut row = RECT {

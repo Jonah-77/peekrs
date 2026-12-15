@@ -32,6 +32,12 @@ pub enum Kind {
     Code,
     /// `---`, `***`; drawn as a hairline.
     Rule,
+    /// `- [ ]` / `- [x]`; the box is drawn by the window.
+    Task(bool),
+    /// One row of a pipe table; the cells are laid out as aligned columns.
+    Table {
+        header: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,13 +65,17 @@ impl Line {
 
 /// Parses `body` into display lines. Empty input yields no lines.
 pub fn parse(body: &str) -> Vec<Line> {
+    let raw: Vec<&str> = body.split('\n').collect();
     let mut lines = Vec::new();
     let mut fenced = false;
+    let mut index = 0;
 
-    for raw in body.split('\n') {
-        let line = raw.trim_end_matches('\r').trim_end();
+    while index < raw.len() {
+        let line = raw[index].trim_end_matches('\r').trim_end();
         let trimmed = line.trim_start();
         let indent = indent_of(line);
+        let current = index;
+        index += 1;
 
         if trimmed.starts_with("```") {
             // The fence itself is not content: the code block is drawn as a
@@ -76,6 +86,23 @@ pub fn parse(body: &str) -> Vec<Line> {
 
         if fenced {
             lines.push(Line::plain(Kind::Code, indent, line.to_string()));
+            continue;
+        }
+
+        // A pipe table is recognised by its header row followed by the
+        // `|---|---|` separator; everything up to the next non-pipe line
+        // belongs to it.
+        if trimmed.starts_with('|') && is_table_separator(raw.get(current + 1).copied()) {
+            lines.push(table_row(trimmed, true));
+            index = current + 2;
+            while index < raw.len() {
+                let row = raw[index].trim_end_matches('\r').trim();
+                if !row.starts_with('|') {
+                    break;
+                }
+                lines.push(table_row(row, false));
+                index += 1;
+            }
             continue;
         }
 
@@ -115,8 +142,9 @@ pub fn parse(body: &str) -> Vec<Line> {
 
         if let Some((marker, rest)) = bullet(trimmed) {
             let _ = marker;
+            let (kind, rest) = task(rest);
             lines.push(Line {
-                kind: Kind::Bullet,
+                kind,
                 indent,
                 spans: inline(rest),
             });
@@ -140,6 +168,45 @@ pub fn parse(body: &str) -> Vec<Line> {
     }
 
     lines
+}
+
+/// `| a | b |` becomes one span per cell; the window pads them into columns.
+fn table_row(text: &str, header: bool) -> Line {
+    let body = text.trim_start_matches('|').trim_end_matches('|');
+    let cells: Vec<(Span, String)> = body
+        .split('|')
+        .map(|cell| (Span::Text, cell.trim().to_string()))
+        .collect();
+    Line {
+        kind: Kind::Table { header },
+        indent: 0,
+        spans: cells,
+    }
+}
+
+/// `|---|:--:|` under a header row: dashes, colons, pipes and spaces only, and
+/// at least one dash.
+fn is_table_separator(line: Option<&str>) -> bool {
+    let Some(line) = line else {
+        return false;
+    };
+    let text = line.trim();
+    !text.is_empty()
+        && text.contains('-')
+        && text.chars().all(|ch| matches!(ch, '-' | ':' | '|' | ' '))
+}
+
+/// Splits a list item's checkbox off, if it has one.
+fn task(rest: &str) -> (Kind, &str) {
+    let text = rest.trim_start();
+    for (marker, checked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+        if let Some(after) = text.strip_prefix(marker) {
+            if after.starts_with(' ') {
+                return (Kind::Task(checked), after.trim_start());
+            }
+        }
+    }
+    (Kind::Bullet, rest)
 }
 
 /// Splits one line into typed spans, dropping the markers themselves.
@@ -193,6 +260,12 @@ fn inline(text: &str) -> Vec<(Span, String)> {
                     }
                 }
                 current.push(ch);
+                index += 1;
+            }
+            '!' if chars.get(index + 1) == Some(&'[') => {
+                // `![alt](src)`: the preview only shows text, so the alt text is
+                // all that survives - the bang is dropped and the label is
+                // handled by the branch above.
                 index += 1;
             }
             _ => {
@@ -302,5 +375,37 @@ mod tests {
         assert!(is_rule("---"));
         assert!(is_rule("* * *"));
         assert!(!is_rule("- item"));
+    }
+
+    #[test]
+    fn tables_split_into_cells() {
+        let lines = parse("| a | b |\n|---|:--:|\n| 1 | 2 |\n");
+        assert_eq!(lines[0].kind, Kind::Table { header: true });
+        assert_eq!(lines[0].spans.len(), 2);
+        assert_eq!(lines[0].spans[0].1, "a");
+        assert_eq!(lines[1].kind, Kind::Table { header: false });
+        assert_eq!(lines[1].spans[1].1, "2");
+        // The separator row itself is not content.
+        let rows = lines
+            .iter()
+            .filter(|line| matches!(line.kind, Kind::Table { .. }))
+            .count();
+        assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn task_items_carry_their_state() {
+        let lines = parse("- [ ] todo\n- [x] done\n");
+        assert_eq!(lines[0].kind, Kind::Task(false));
+        assert_eq!(lines[0].text(), "todo");
+        assert_eq!(lines[1].kind, Kind::Task(true));
+        assert_eq!(lines[1].text(), "done");
+    }
+
+    #[test]
+    fn image_alt_text_survives_the_bang() {
+        let spans = inline("see ![a cat](pic.png) here");
+        let text: String = spans.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(text, "see a cat here");
     }
 }
