@@ -38,12 +38,12 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetForegroundWindow, IsWindowVisible, LoadCursorW, MoveWindow, PostMessageW, PostQuitMessage,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HWND_TOP, IDC_ARROW, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CHILD,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HWND_TOP, IDC_ARROW,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW,
+    WS_CHILD, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::host::Host;
@@ -131,10 +131,14 @@ pub fn init(host: Host) -> Result<(), String> {
         let module = GetModuleHandleW(None).map_err(|error| error.to_string())?;
         let instance = HINSTANCE(module.0);
 
+        // Icon resource 1 is the one `build.rs` embeds from `assets/peekrs.ico`.
+        let icon = LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default();
+
         let class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
+            hIcon: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: w!("peekrs-preview"),
             ..Default::default()
@@ -171,7 +175,7 @@ pub fn init(host: Host) -> Result<(), String> {
                 state.hwnd = hwnd;
             }
         });
-        crate::tray::add(hwnd);
+        crate::tray::add(hwnd, icon);
     }
 
     Ok(())
@@ -198,8 +202,19 @@ pub fn toggle_selection(foreground: HWND) {
     }
 
     match crate::selection::selected_path(foreground) {
-        Some(path) => show_path(path),
-        None => crate::log::write("没有取到资源管理器里的选中项"),
+        Some(path) => {
+            crate::log::write(&format!(
+                "空格：前台={} 选中={}",
+                crate::hook::class_of_window(foreground),
+                path.display()
+            ));
+            show_path(path)
+        }
+        None => crate::log::write(&format!(
+            "空格：前台={} 但没有取到选中项（{}）",
+            crate::hook::class_of_window(foreground),
+            crate::hook::gate_report(foreground)
+        )),
     }
 }
 
@@ -612,7 +627,7 @@ unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         crate::tray::WM_TRAY => {
-            crate::tray::show_menu(hwnd);
+            crate::tray::handle_message(hwnd, lparam);
             LRESULT(0)
         }
         WM_COMMAND => {
@@ -625,6 +640,11 @@ unsafe extern "system" fn wndproc(
                     if let Err(error) = crate::tray::set_autostart(!enabled) {
                         crate::log::write(&error);
                     }
+                }
+                crate::tray::ID_ABOUT => crate::update::about(),
+                crate::tray::ID_UPDATE => {
+                    // Network work never touches the message loop.
+                    std::thread::spawn(crate::update::check_for_update);
                 }
                 _ => {}
             }

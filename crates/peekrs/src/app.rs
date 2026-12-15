@@ -10,7 +10,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MessageBoxW, TranslateMessage, MB_ICONERROR, MB_OK, MSG,
+    DispatchMessageW, GetForegroundWindow, GetMessageW, MessageBoxW, TranslateMessage,
+    MB_ICONERROR, MB_OK, MSG,
 };
 
 use crate::{hook, host::Host, window};
@@ -28,6 +29,24 @@ pub fn run() -> Result<(), String> {
     // and the shell APIs used later all expect an STA.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    // `peekrs --probe`: explain what the space bar would do right now. Written
+    // to %TEMP% because the release build has no console.
+    if std::env::args_os()
+        .nth(1)
+        .map(|argument| argument.to_string_lossy() == "--probe")
+        .unwrap_or(false)
+    {
+        let foreground = unsafe { GetForegroundWindow() };
+        let report = format!(
+            "{}\n选中项={:?}\n",
+            hook::gate_report(foreground),
+            crate::selection::selected_path(foreground)
+        );
+        let _ = std::fs::write(std::env::temp_dir().join("peekrs-probe.txt"), &report);
+        crate::log::write(&format!("probe: {report}"));
+        return Ok(());
     }
 
     let Some(_guard) = SingleInstance::acquire() else {

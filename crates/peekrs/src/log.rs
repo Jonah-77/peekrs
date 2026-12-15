@@ -6,6 +6,10 @@
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub fn path() -> Option<std::path::PathBuf> {
+    Some(std::env::temp_dir().join("peekrs.log"))
+}
+
 pub fn write(message: &str) {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)

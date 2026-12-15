@@ -8,7 +8,8 @@
 //! * [`host`] - loads plugins and dispatches previews to them;
 //! * [`render`] - built-in picture and text rendering;
 //! * [`window`] - the one borderless preview window;
-//! * [`tray`] - the notification area icon, its menu and the autostart entry.
+//! * [`tray`] - the notification area icon, its menu and the autostart entry;
+//! * [`update`] - about box and the GitHub release check.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -19,6 +20,7 @@ mod log;
 mod render;
 mod selection;
 mod tray;
+mod update;
 mod window;
 
 fn main() {

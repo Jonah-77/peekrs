@@ -18,6 +18,7 @@ use windows::Win32::UI::Shell::{
     IEnumIDList, IFolderView, IShellBrowser, IShellFolder, IShellWindows, StrRetToBufW,
     SHGDN_FORPARSING, SVGIO_SELECTION,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 
 const CLSID_SHELL_WINDOWS: GUID = GUID::from_u128(0x9BA0_5972_F6A8_11CF_A442_00A0_C90A_8F39);
 const SID_STOP_LEVEL_BROWSER: GUID = GUID::from_u128(0x4C96_BE40_915C_11CF_99D3_00AA_004A_E837);
@@ -38,6 +39,8 @@ unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
         CoCreateInstance(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL).ok()?;
 
     let count = shell_windows.Count().ok()?;
+    let mut candidates: Vec<isize> = Vec::new();
+
     for index in 0..count {
         let variant = VARIANT::from(index);
         let Ok(dispatch) = shell_windows.Item(&variant) else {
@@ -52,7 +55,11 @@ unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
         let Ok(hwnd) = browser.GetWindow() else {
             continue;
         };
-        if hwnd != foreground {
+        candidates.push(hwnd.0 as isize);
+
+        // With tabs, the browser owns a tab window rather than the frame; the
+        // first non-null common ancestor is what the user sees as "foreground".
+        if !same_window(hwnd, foreground) {
             continue;
         }
 
@@ -66,7 +73,25 @@ unsafe fn selected_path_inner(foreground: HWND) -> Option<PathBuf> {
         return first_selected(&folder_view);
     }
 
+    crate::log::write(&format!(
+        "shell 里没有匹配的前台窗口：前台={:p} 候选={candidates:?}",
+        foreground.0
+    ));
+
     None
+}
+
+fn same_window(left: HWND, right: HWND) -> bool {
+    if left == right {
+        return true;
+    }
+
+    // SAFETY: GetAncestor only reads the window tree; a destroyed handle just
+    // yields null.
+    let (left_root, right_root) =
+        unsafe { (GetAncestor(left, GA_ROOT), GetAncestor(right, GA_ROOT)) };
+
+    !left_root.0.is_null() && left_root == right_root
 }
 
 unsafe fn first_selected(folder_view: &IFolderView) -> Option<PathBuf> {

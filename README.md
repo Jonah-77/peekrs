@@ -15,7 +15,8 @@ Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：
 - **图片**：PNG / JPEG / GIF / BMP / WebP / TIFF / ICO，等比缩放到窗口内，用 `HALFTONE` 拉伸。
 - **文本**：UTF-8（含 BOM）与 UTF-16 LE/BE，超过 2 MB 截断并提示，二进制文件直接拒绝。
 - **插件**：从 `plugins\*.dll` 与 `%LOCALAPPDATA%\peekrs\plugins\*.dll` 加载，按扩展名分发；示例插件 `peekrs-plugin-torrent` 会把种子文件渲染成一张摘要卡。
-- **托盘**：常驻图标，右键可切“开机自动运行”（写 `HKCU\...\Run`）或退出。
+- **托盘**：常驻程序图标（图标内嵌在 exe 里，资源管理器、任务栏、托盘一致），菜单里是「关于 / 检查更新 / 开机自动运行 / 退出」。自启写 `HKCU\...\Run`。
+- **关于与更新**：版本、插件 ABI、程序路径、日志路径、源码地址；检查更新走 GitHub Releases API（WinHTTP，跟随系统代理，只在点菜单时请求，绝不后台轮询）。
 - **单实例**：命名互斥体，第二份进程直接退出，不会抢空格键。
 - **崩溃不扩散**：窗口只创建一次，预览之间只做显示/隐藏；插件 panic 被 `catch_unwind` 截住，只损失这一次预览。
 - **高 DPI**：进程按 per-monitor v2 声明，字体随显示器缩放，窗口按光标所在显示器的工作区居中并留边。
@@ -42,6 +43,7 @@ cargo test --workspace
 
 - `peekrs.exe` 直接跑：常驻，等空格。
 - `peekrs.exe <文件>`：启动并立即预览该文件，用来手工验证窗口，不必打开资源管理器。
+- `peekrs.exe --probe`：诊断用。把前台窗口类名、空格键的几道门槛（是否资源管理器、是否正在输入、是否有修饰键）和当前取到的选中项写进 `%TEMP%\peekrs-probe.txt`——按空格没反应时先跑它。
 - 插件放 `peekrs.exe` 同级 `plugins\` 目录，或 `%LOCALAPPDATA%\peekrs\plugins\`。
 - 日志在 `%TEMP%\peekrs.log`，启动失败、插件被跳过、取不到选中项都会写进去。
 
@@ -66,7 +68,8 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 ## 已知限制
 
 - 只在资源管理器前台时响应空格；其他文件管理器（Total Commander、Files）还没接。
-- 没有设置界面，没有深浅色跟随（预览底色固定深色），托盘图标还是系统默认图标。
+- 没有设置界面，没有深浅色跟随（预览底色固定深色）。
+- 检查更新受 GitHub 未登录 API 的限流影响（每小时 60 次/IP），超了会直接把限流原因显示出来。
 - 翻页只有文件名序（不做自然排序），且不会跳过没有渲染器的文件。
 - 一次只看一个选中项，多选只取第一个。
 - Office / PDF / 视频 / 压缩包 / 电子书都还没有内置渲染器。

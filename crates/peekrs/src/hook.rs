@@ -91,6 +91,22 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     CallNextHookEx(None, code, wparam, lparam)
 }
 
+pub fn class_of_window(window: HWND) -> String {
+    class_of(window)
+}
+
+/// Human readable account of why a space press would or would not be handled.
+/// Used by `peekrs --probe` when the space bar seems dead.
+pub fn gate_report(foreground: HWND) -> String {
+    format!(
+        "前台类名={:?} 资源管理器={} 正在输入={} 按住修饰键={}",
+        class_of(foreground),
+        is_explorer(foreground),
+        is_editing(foreground),
+        modifier_held()
+    )
+}
+
 fn modifier_held() -> bool {
     let pressed = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0 as i32) as u16 & 0x8000 != 0 };
     pressed(VK_CONTROL) || pressed(VK_MENU) || pressed(VK_SHIFT)

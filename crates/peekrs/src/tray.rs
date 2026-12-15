@@ -1,9 +1,8 @@
 //! Tray icon: the only way out of a windowless process.
 //!
-//! peekrs has no main window to close, so the icon owns the two things a
-//! resident background app owes its user: a visible "it is running" marker and a
-//! way to quit. The menu also toggles the per-user `Run` entry, which is cheaper
-//! and more honest than a hidden service or a scheduled task.
+//! peekrs has no main window to close, so the icon owns the things a resident
+//! background app owes its user: a visible "it is running" marker, the version
+//! and the update check, and a way to quit.
 
 use std::iter::once;
 
@@ -18,14 +17,18 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_NULL,
+    SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP,
 };
 
 /// Callback message the shell sends to the window that owns the icon.
 pub const WM_TRAY: u32 = crate::window::MSG_TOGGLE + 100;
+
 pub const ID_QUIT: usize = 1001;
 pub const ID_AUTOSTART: usize = 1002;
+pub const ID_ABOUT: usize = 1003;
+pub const ID_UPDATE: usize = 1004;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "peekrs";
@@ -34,21 +37,25 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(once(0)).collect()
 }
 
-/// Installs the icon. The generic application icon stands in until the project
-/// ships one of its own.
-pub fn add(window: HWND) {
+/// Installs the icon, using the executable's own icon.
+pub fn add(window: HWND, icon: HICON) {
+    let icon = if icon.0.is_null() {
+        unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
+    } else {
+        icon
+    };
+
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
         uID: 1,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY,
+        hIcon: icon,
         ..Default::default()
     };
 
-    data.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
-
-    let tip = "peekrs · 空格预览";
+    let tip = format!("peekrs {} · 空格预览", env!("CARGO_PKG_VERSION"));
     for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
         *slot = unit;
     }
@@ -56,8 +63,7 @@ pub fn add(window: HWND) {
     // SAFETY: `data` lives for the call and matches the struct revision the
     // shell expects.
     unsafe {
-        let added = Shell_NotifyIconW(NIM_ADD, &data);
-        if !added.as_bool() {
+        if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
             crate::log::write("托盘图标添加失败，只能从任务管理器退出");
         }
     }
@@ -76,21 +82,35 @@ pub fn remove(window: HWND) {
     }
 }
 
-pub fn show_menu(window: HWND) {
+/// Trays send *every* mouse event through the callback message, plain hovering
+/// included; only the button-up events and the keyboard menu key open the menu.
+pub fn handle_message(window: HWND, lparam: LPARAM) {
+    let event = (lparam.0 as u32) & 0xFFFF;
+
+    if event == WM_LBUTTONUP || event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
+        show_menu(window);
+    }
+}
+
+fn show_menu(window: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
 
-        let autostart = autostart_enabled();
-        let flags = MF_STRING
-            | if autostart {
+        let autostart_flags = MF_STRING
+            | if autostart_enabled() {
                 MF_CHECKED
             } else {
                 Default::default()
             };
 
-        let _ = AppendMenuW(menu, flags, ID_AUTOSTART, w!("开机自动运行"));
+        let about_label = wide(&format!("关于 peekrs {}", env!("CARGO_PKG_VERSION")));
+
+        let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, PCWSTR(about_label.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("检查更新…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, autostart_flags, ID_AUTOSTART, w!("开机自动运行"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("退出 peekrs"));
 

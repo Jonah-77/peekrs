@@ -17,3 +17,6 @@ peekrs-abi.workspace = true
 libloading.workspace = true
 image.workspace = true
 windows.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
