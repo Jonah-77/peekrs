@@ -1,0 +1,19 @@
+[package]
+name = "peekrs"
+description = "A small, fast, plugin-driven file previewer for Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "peekrs"
+path = "src/main.rs"
+
+[dependencies]
+peekrs-abi.workspace = true
+libloading.workspace = true
+image.workspace = true
+windows.workspace = true

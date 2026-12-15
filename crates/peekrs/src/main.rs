@@ -1,0 +1,27 @@
+//! peekrs - press space in Explorer, see the file.
+//!
+//! Layout of the crate:
+//!
+//! * [`app`] - process setup, single instance, message loop;
+//! * [`hook`] - the low level space bar hook and its filters;
+//! * [`selection`] - reads the selected item out of the shell;
+//! * [`host`] - loads plugins and dispatches previews to them;
+//! * [`render`] - built-in picture and text rendering;
+//! * [`window`] - the one borderless preview window.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod hook;
+mod host;
+mod log;
+mod render;
+mod selection;
+mod window;
+
+fn main() {
+    if let Err(message) = app::run() {
+        log::write(&format!("启动失败：{message}"));
+        app::fail(&message);
+    }
+}

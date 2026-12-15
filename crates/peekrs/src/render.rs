@@ -1,0 +1,145 @@
+//! Built-in renderers: what peekrs can show without any plugin installed.
+//!
+//! Everything a plugin offers is tried first; this module is the floor, and it
+//! only covers the two things that are unreasonable to require a plugin for -
+//! pictures and plain text.
+
+use std::io::Read;
+use std::path::Path;
+
+/// What the window is going to show.
+pub enum Rendered {
+    /// Tightly packed BGRA8, top-down.
+    Image {
+        bgra: Vec<u8>,
+        width: i32,
+        height: i32,
+    },
+    /// Plain text; the window puts it in a read-only edit control.
+    Text(String),
+    /// A short explanation instead of a preview.
+    Message(String),
+}
+
+const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 80 * 1024 * 1024;
+
+/// Tries pictures, then text; `None` means "nothing to show".
+pub fn builtin(path: &Path) -> Option<Rendered> {
+    if let Some(rendered) = try_image(path) {
+        return Some(rendered);
+    }
+    try_text(path)
+}
+
+fn try_image(path: &Path) -> Option<Rendered> {
+    let reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return Some(Rendered::Message(format!(
+            "图片尺寸过大（{width} × {height}），暂不预览。"
+        )));
+    }
+
+    let decoded = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+
+    let mut bgra = rgba.into_raw();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+
+    Some(Rendered::Image {
+        bgra,
+        width: width as i32,
+        height: height as i32,
+    })
+}
+
+fn try_text(path: &Path) -> Option<Rendered> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(MAX_TEXT_BYTES.min(metadata.len()) as usize);
+    file.by_ref()
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+
+    if bytes.is_empty() {
+        return Some(Rendered::Text(String::new()));
+    }
+
+    // A NUL byte in the first few KiB is the cheapest reliable "this is binary"
+    // test, and keeps peekrs from dumping executables into an edit control.
+    if bytes.iter().take(8192).any(|byte| *byte == 0) && !looks_like_utf16(&bytes) {
+        return None;
+    }
+
+    let truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
+    if truncated {
+        bytes.truncate(MAX_TEXT_BYTES as usize);
+    }
+
+    let mut body = decode(&bytes);
+    if truncated {
+        body.push_str("\n\n…（文件较大，只显示前 2 MB）");
+    }
+
+    Some(Rendered::Text(body))
+}
+
+fn looks_like_utf16(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
+fn decode(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+
+    let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(rest).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_utf8_bom() {
+        let body = decode(&[0xEF, 0xBB, 0xBF, b'a', b'b']);
+        assert_eq!(body, "ab");
+    }
+
+    #[test]
+    fn decodes_utf16le() {
+        let body = decode(&[0xFF, 0xFE, 0x60, 0x4F, 0x7D, 0x59]);
+        assert_eq!(body, "你好");
+    }
+}

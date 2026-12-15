@@ -1,0 +1,118 @@
+# peekrs 插件 ABI v1
+
+插件是一个 `cdylib`（Windows 上就是 `.dll`），导出唯一符号；宿主加载后读一张函数表，之后所有调用都通过这张表完成。整套约定定义在 `crates/peekrs-abi` 里，插件只依赖这个 crate。
+
+## 入口
+
+```rust
+use peekrs_abi::{rc, PluginVTable, PreviewRequest, PreviewResult};
+
+static NAME: &[u8] = b"torrent\0";
+static VERSION: &[u8] = b"0.1.0\0";
+static EXTENSIONS: &[u8] = b";.torrent;.magnet\0";
+
+#[no_mangle]
+pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable {
+    // 通常用 OnceLock<Table> 存一张静态表，Table 内部 unsafe impl Send + Sync
+    &TABLE.get_or_init(build_table).0
+}
+```
+
+宿主只查找 `peekrs_plugin_entry_v1` 这一个符号（`peekrs_abi::ENTRY_SYMBOL`）。
+
+## 函数表
+
+| 字段 | 说明 |
+| --- | --- |
+| `struct_size` | 插件侧 `size_of::<PluginVTable>()`，宿主据此判断能读到哪些字段 |
+| `abi_version` | 编译时的 `ABI_VERSION`，不等于宿主的就是不兼容，直接跳过 |
+| `name` | UTF-8、NUL 结尾，用于日志 |
+| `version` | UTF-8、NUL 结尾，用于日志 |
+| `extensions` | 分号分隔、小写、带点，如 `";.torrent;.magnet"` |
+| `create` | 实例化时调用一次，返回值会作为后续每个回调的第一个参数；可空 |
+| `destroy` | 卸载前调用一次；可空 |
+| `can_handle` | 便宜的过滤，返回 1 接受 / 0 拒绝；可空 |
+| `render` | 真正干活；返回 `rc::OK` / `rc::DECLINED` / `rc::FAILED` |
+| `free_result` | 释放 `render` 产出的内存；**必须**提供 |
+| `reserved` | `[usize; 4]`，留给以后追加的函数指针 |
+
+`is_compatible()` 会同时检查版本、`struct_size`、`name`、`extensions`、`render`、`free_result`。
+
+## 请求
+
+```rust
+#[repr(C)]
+pub struct PreviewRequest {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub path: *const u16,   // UTF-16，不保证 NUL 结尾
+    pub path_len: u32,      // 码元数
+    pub width: i32,         // 宿主能给的逻辑宽度
+    pub height: i32,
+    pub dpi_scale: f32,     // 1.0 = 96 dpi
+    pub dark: u32,          // 1 = 宿主当前是深色
+    pub reserved: [u32; 4],
+}
+```
+
+`path` 只在 `render` 调用期间有效，插件不能把它存下来。用 `request.path_string()` 拿 `String`。
+
+## 结果
+
+```rust
+#[repr(C)]
+pub struct PreviewResult {
+    pub struct_size: u32,
+    pub kind: u32,      // kind::NONE / IMAGE / TEXT /（预留）HWND
+    pub width: i32,     // IMAGE：像素宽
+    pub height: i32,
+    pub stride: i32,    // IMAGE：一行字节数
+    pub pixels: *mut u8,   // BGRA8，自上而下
+    pub text: *mut u16,    // TEXT：NUL 结尾
+    pub title: *mut u16,
+    pub error: *mut u16,
+    pub hwnd: isize,       // 预留给 HWND 类型
+    pub reserved: [u32; 4],
+}
+```
+
+三种可用形态：
+
+- `PreviewResult::image(width, height, &bgra)` —— 自己画好的位图；
+- `PreviewResult::text(body)` —— 纯文本，字体、换行、滚动由宿主负责，需要的话 `.with_title(...)`；
+- `PreviewResult::message("为什么看不了")` —— 一行说明，宿主显示成紧凑窗口。
+
+## 所有权
+
+**谁分配，谁释放。**
+
+- `PreviewRequest::path` 归宿主，只在调用期间有效；
+- `pixels` / `text` / `title` / `error` 归插件，宿主用完立刻调 `free_result`；
+- `free_result` 里必须调用 `peekrs_abi::free_owned`，因为这个函数会被编译进**插件**的二进制，`dealloc` 走的才是插件自己的分配器。宿主如果自己 `Vec::from_raw_parts` 去释放，跨 CRT 就会炸。
+
+`free_owned` 之后结构体被清零，重复调用是安全的。
+
+## 版本演进
+
+1. 只追加字段，占用 `reserved`；已有字段的名字和含义不改。
+2. 双方都只读 `struct_size` 覆盖到的字段——这是新增字段不会打坏旧插件的唯一原因。
+3. 破坏性改动（改字段类型、换语义）才提升 `ABI_VERSION` 主版本，届时入口符号变成 `peekrs_plugin_entry_v2`，两代可以共存。
+4. 宿主的规则很简单：版本不等就跳过并在日志里写一行，不做兼容猜测。
+
+## 线程与生命周期
+
+- 库加载后整个进程生命周期都保持映射，插件可以放心持有静态状态。
+- `render` 跑在宿主的 UI 线程上。几百毫秒以上的活不要在这里做：先返回占位内容，再在插件自己的线程里准备，下次预览就能命中缓存。
+- 同一时刻只有一个 `render` 会执行，插件不必为并发重入加锁。
+- 宿主从两个目录加载，先 `exe\plugins\` 后 `%LOCALAPPDATA%\peekrs\plugins\`，同扩展名按加载顺序先到先得。
+
+## 错误处理
+
+| 返回 | 宿主行为 |
+| --- | --- |
+| `rc::OK` | 使用结果，不再问后面的插件 |
+| `rc::DECLINED` | 当作没认领，继续问下一个，最后落到内置渲染器 |
+| `rc::FAILED` | 记日志，同样继续往后问 |
+| `kind::NONE` + `error` | 显示这条说明，不再往后问 |
+
+插件内部 panic 会展开到宿主线程；请在自己这侧 `catch_unwind`，或保证不 panic——宿主只保证自己不失联，不保证插件的栈能恢复。
