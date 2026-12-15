@@ -7,6 +7,7 @@
 //! * [`selection`] - reads the selected item out of the shell;
 //! * [`host`] - loads plugins and dispatches previews to them;
 //! * [`render`] - built-in picture and text rendering;
+//! * [`markdown`] - the small Markdown reader behind `.md` previews;
 //! * [`window`] - the one borderless preview window;
 //! * [`tray`] - the notification area icon, its menu and the autostart entry;
 //! * [`update`] - about box and the GitHub release check.
@@ -17,6 +18,7 @@ mod app;
 mod hook;
 mod host;
 mod log;
+mod markdown;
 mod render;
 mod selection;
 mod tray;

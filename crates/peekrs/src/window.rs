@@ -41,18 +41,20 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_UP,
+    VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     HWND_TOP, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SIZE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::host::Host;
+use crate::markdown;
 use crate::render::Rendered;
 
 /// Posted by the keyboard hook: toggle the preview for the current selection.
@@ -79,6 +81,10 @@ const DIM_FG: COLORREF = rgb(154, 165, 173);
 const ACCENT: COLORREF = rgb(79, 209, 197);
 const RULE: COLORREF = rgb(52, 57, 62);
 
+/// Body of a fenced code block: a touch lighter than the page so the block
+/// reads as a block without a box around it.
+const CODE_BG: COLORREF = rgb(24, 27, 31);
+
 /// How long a preview must have owned the foreground before losing it counts as
 /// "the user clicked away" rather than "the window never got the focus".
 const FOCUS_GRACE_MS: u128 = 200;
@@ -101,6 +107,25 @@ enum TextStyle {
     /// Text produced by a plugin: monospace like code but without the gutter,
     /// because plugins align columns with spaces.
     Preformatted,
+    /// Markdown: heading sizes, list markers, quotes and fenced code.
+    Markdown,
+}
+
+/// A clickable row of the folder card.
+#[derive(Clone)]
+enum RowAction {
+    /// Go back to the folder that led here.
+    Up,
+    /// Descend into a sub folder.
+    Enter(String),
+}
+
+/// One clickable row, with the rectangle it occupied on the last paint.
+#[derive(Clone)]
+struct FolderRow {
+    top: i32,
+    bottom: i32,
+    action: RowAction,
 }
 
 enum Content {
@@ -129,10 +154,15 @@ struct Fonts {
     dpi: u32,
     title: HFONT,
     body: HFONT,
+    /// Same size as `body`, heavier: `**strong**` runs.
+    bold: HFONT,
     mono: HFONT,
     /// Fixed-cell face with East Asian glyphs: plugins align columns with
     /// spaces, and a CJK label has to occupy exactly two cells for that to hold.
     grid: HFONT,
+    h1: HFONT,
+    h2: HFONT,
+    h3: HFONT,
 }
 
 /// Wrapped text, cached per size: wrapping every line of a 2 MB log on every
@@ -148,11 +178,35 @@ struct TextLines {
     lines: Vec<String>,
 }
 
+/// One laid-out line of a Markdown preview.
+struct VisLine {
+    kind: markdown::Kind,
+    indent: i32,
+    /// Space above the line, so blocks separate even with blank lines dropped.
+    pad: i32,
+    height: i32,
+    spans: Vec<(markdown::Span, String)>,
+}
+
+/// Markdown laid out at a given width; rebuilt when the width or DPI changes.
+struct RichLines {
+    width: i32,
+    dpi: u32,
+    total: i32,
+    lines: Vec<VisLine>,
+}
+
 struct State {
     hwnd: HWND,
     fonts: Fonts,
     content: Content,
     text: Option<TextLines>,
+    rich: Option<RichLines>,
+    /// Clickable rows of the folder card, in window coordinates.
+    rows: Vec<FolderRow>,
+    hover: Option<usize>,
+    /// Folders walked into from the current preview, innermost last.
+    trail: Vec<PathBuf>,
     scroll: i32,
     path: Option<PathBuf>,
     title: String,
@@ -168,6 +222,10 @@ impl Default for State {
             fonts: Fonts::default(),
             content: Content::Empty,
             text: None,
+            rich: None,
+            rows: Vec::new(),
+            hover: None,
+            trail: Vec::new(),
             scroll: 0,
             path: None,
             title: String::new(),
@@ -310,6 +368,9 @@ impl State {
         self.meta = describe(&path);
         self.content = Content::Loading;
         self.text = None;
+        self.rich = None;
+        self.rows.clear();
+        self.hover = None;
         self.scroll = 0;
         self.path = Some(path.clone());
         self.present();
@@ -349,6 +410,8 @@ impl State {
 
         let style = if from_plugin {
             TextStyle::Preformatted
+        } else if is_markdown(self.path.as_deref()) {
+            TextStyle::Markdown
         } else if self.path.as_deref().map(is_code).unwrap_or(false) {
             TextStyle::Code
         } else {
@@ -356,6 +419,9 @@ impl State {
         };
 
         self.text = None;
+        self.rich = None;
+        self.rows.clear();
+        self.hover = None;
         self.scroll = 0;
 
         self.content = match rendered {
@@ -393,10 +459,36 @@ impl State {
         // key press.
         self.content = Content::Empty;
         self.text = None;
+        self.rich = None;
+        self.rows.clear();
+        self.hover = None;
+        self.trail.clear();
         self.scroll = 0;
         self.path = None;
         self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
         self.activated_at = None;
+    }
+
+    /// Descends into `name` inside the current folder, remembering the way back.
+    fn enter(&mut self, name: &str) {
+        let Some(current) = self.path.clone() else {
+            return;
+        };
+        let target = current.join(name);
+        if !target.is_dir() {
+            return;
+        }
+
+        self.trail.push(current);
+        self.begin(target);
+    }
+
+    /// Goes back to the folder the current preview was opened from.
+    fn up(&mut self) {
+        let Some(parent) = self.trail.pop() else {
+            return;
+        };
+        self.begin(parent);
     }
 
     fn step(&mut self, delta: i32) {
@@ -416,8 +508,9 @@ impl State {
         // Text is drawn by `paint`, so the only state it needs is the font set.
         self.ensure_fonts();
         self.text = None;
+        self.rich = None;
 
-        let (width, height) = fit_size(&self.content, self.dpi());
+        let (width, height) = fit_size(&self.content, self.dpi(), !self.trail.is_empty());
         let (x, y) = centered(width, height);
 
         unsafe {
@@ -478,8 +571,12 @@ impl State {
             dpi,
             title: make(16, 600, w!("Microsoft YaHei UI")),
             body: make(13, 400, w!("Microsoft YaHei UI")),
+            bold: make(13, 700, w!("Microsoft YaHei UI")),
             mono: make(13, 400, w!("Cascadia Mono")),
             grid: make(13, 400, w!("NSimSun")),
+            h1: make(21, 700, w!("Microsoft YaHei UI")),
+            h2: make(17, 700, w!("Microsoft YaHei UI")),
+            h3: make(15, 700, w!("Microsoft YaHei UI")),
         };
 
         if self.fonts.body.0.is_null() {
@@ -488,22 +585,40 @@ impl State {
         if self.fonts.title.0.is_null() {
             self.fonts.title = self.fonts.body;
         }
+        if self.fonts.bold.0.is_null() {
+            self.fonts.bold = self.fonts.body;
+        }
         if self.fonts.mono.0.is_null() {
             self.fonts.mono = make(13, 400, w!("Consolas"));
         }
         if self.fonts.grid.0.is_null() {
             self.fonts.grid = self.fonts.mono;
         }
+        for font in [&mut self.fonts.h1, &mut self.fonts.h2, &mut self.fonts.h3] {
+            if font.0.is_null() {
+                *font = self.fonts.bold;
+            }
+        }
     }
 
-    /// Arrow, page and home/end handling for the text preview.
-    fn scroll_by_key(&mut self, key: u16) {
-        let Some((line_height, total)) = self.text.as_ref().map(|layout| {
+    /// Line step and total height of whatever is scrollable right now.
+    fn scroll_metrics(&self) -> Option<(i32, i32)> {
+        if let Some(layout) = self.rich.as_ref() {
+            let step = layout.total.max(1) / (layout.lines.len() as i32).max(1);
+            return Some((step.max(1), layout.total));
+        }
+
+        self.text.as_ref().map(|layout| {
             (
                 layout.line_height,
                 layout.lines.len() as i32 * layout.line_height,
             )
-        }) else {
+        })
+    }
+
+    /// Arrow, page and home/end handling for the text preview.
+    fn scroll_by_key(&mut self, key: u16) {
+        let Some((line_height, total)) = self.scroll_metrics() else {
             return;
         };
 
@@ -592,7 +707,7 @@ fn neighbour(current: &Path, delta: i32) -> Option<PathBuf> {
     Some(files[target as usize].clone())
 }
 
-fn fit_size(content: &Content, dpi: u32) -> (i32, i32) {
+fn fit_size(content: &Content, dpi: u32, can_go_up: bool) -> (i32, i32) {
     let (_, _, work_w, work_h) = work_area();
     let max_w = (work_w as f32 * 0.86) as i32;
     let max_h = (work_h as f32 * 0.86) as i32;
@@ -620,15 +735,34 @@ fn fit_size(content: &Content, dpi: u32) -> (i32, i32) {
                 (draw_h + chrome_h).max(scale(340, dpi)).min(max_h),
             )
         }
-        Content::Text { style, .. } => {
-            let width = if *style == TextStyle::Prose {
-                900
-            } else {
-                1000
+        Content::Text { body, style } => {
+            let width = match style {
+                TextStyle::Prose => 900,
+                TextStyle::Markdown => 880,
+                _ => 1000,
             };
-            clamp(scale(width, dpi), scale(660, dpi))
+            // A plugin card is a handful of lines; opening a screen-filling
+            // window for them would be mostly empty, so the height follows the
+            // line count instead of the fixed page height.
+            let height = if *style == TextStyle::Preformatted {
+                let lines = body.lines().count().max(1) as i32;
+                (64 + 10 + 24 + lines * 26 + 16).min(660)
+            } else {
+                660
+            };
+            clamp(scale(width, dpi), scale(height, dpi))
         }
-        Content::Folder { .. } => clamp(scale(780, dpi), scale(620, dpi)),
+        Content::Folder { entries, .. } => {
+            // A folder is a list, so the window is sized to the list: one row
+            // per item, plus the way back when the preview has walked in.
+            let rows = entries.len() as i32 + i32::from(can_go_up);
+            let height = header_height(dpi)
+                + scale(10, dpi)
+                + scale(38, dpi)
+                + rows.max(1) * scale(30, dpi)
+                + scale(28, dpi);
+            clamp(scale(720, dpi), height.max(scale(240, dpi)))
+        }
         Content::Message(_) | Content::Loading => clamp(scale(600, dpi), scale(300, dpi)),
         Content::Empty => clamp(scale(600, dpi), scale(400, dpi)),
     }
@@ -752,6 +886,20 @@ fn is_code(path: &Path) -> bool {
     )
 }
 
+/// `.md` / `.markdown` get the light Markdown renderer instead of raw text.
+fn is_markdown(path: Option<&Path>) -> bool {
+    path.map(|path| {
+        matches!(
+            path.extension()
+                .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default()
+                .as_str(),
+            "md" | "markdown" | "mdown"
+        )
+    })
+    .unwrap_or(false)
+}
+
 /// Full bounds of the monitor under the cursor. The preview is centred on these
 /// and not on the work area: "middle of the screen" is what the eye checks, and
 /// a taskbar-sized offset is enough to make the window look lopsided.
@@ -834,18 +982,15 @@ unsafe extern "system" fn wndproc(
             // next paint re-flows the text.
             with_state_mut(|state| {
                 state.text = None;
+                state.rich = None;
+                state.rows.clear();
             });
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             let notches = i32::from(((wparam.0 >> 16) as u16 as i16) / 120);
             with_state_mut(|state| {
-                let Some((line_height, total)) = state.text.as_ref().map(|layout| {
-                    (
-                        layout.line_height,
-                        layout.lines.len() as i32 * layout.line_height,
-                    )
-                }) else {
+                let Some((step, total)) = state.scroll_metrics() else {
                     return;
                 };
 
@@ -857,13 +1002,63 @@ unsafe extern "system" fn wndproc(
                 let area = content_area(&client, dpi);
                 let viewport = (area.bottom - area.top) - scale(TEXT_PADDING, dpi) * 2;
 
-                state.scroll = (state.scroll - notches * line_height * 3)
-                    .clamp(0, (total - viewport.max(1)).max(0));
+                state.scroll =
+                    (state.scroll - notches * step * 3).clamp(0, (total - viewport.max(1)).max(0));
 
                 unsafe {
                     let _ = InvalidateRect(Some(state.hwnd), None, false);
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            // Hover feedback for the folder card: only repaint when the row under
+            // the cursor actually changes.
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+            let changed = with_state_mut(|state| {
+                let hovered = state
+                    .rows
+                    .iter()
+                    .position(|row| y >= row.top && y < row.bottom);
+                if hovered == state.hover {
+                    return false;
+                }
+                state.hover = hovered;
+                unsafe {
+                    let _ = InvalidateRect(Some(state.hwnd), None, false);
+                }
+                let _ = x;
+                true
+            })
+            .unwrap_or(false);
+
+            if !changed {
+                return LRESULT(0);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let action = with_state(|state| {
+                state
+                    .rows
+                    .iter()
+                    .find(|row| y >= row.top && y < row.bottom)
+                    .map(|row| row.action.clone())
+            })
+            .flatten();
+
+            match action {
+                Some(RowAction::Up) => {
+                    with_state_mut(State::up);
+                }
+                Some(RowAction::Enter(name)) => {
+                    with_state_mut(|state| state.enter(&name));
+                }
+                None => {}
+            }
             LRESULT(0)
         }
         WM_ACTIVATE => {
@@ -894,6 +1089,10 @@ unsafe extern "system" fn wndproc(
                 with_state_mut(|state| state.step(-1));
             } else if key == VK_RIGHT.0 {
                 with_state_mut(|state| state.step(1));
+            } else if key == VK_BACK.0 {
+                // Backspace climbs out of a folder card the same way a click on
+                // the ".." row does.
+                with_state_mut(State::up);
             } else if [
                 VK_UP.0, VK_DOWN.0, VK_PRIOR.0, VK_NEXT.0, VK_HOME.0, VK_END.0,
             ]
@@ -990,6 +1189,15 @@ fn paint(hwnd: HWND) {
                 Content::Empty => {}
                 Content::Loading => draw_centered(device, &area, "正在生成预览…", &fonts, DIM_FG),
                 Content::Message(text) => draw_centered(device, &area, text, &fonts, DIM_FG),
+                Content::Text { body, style } if *style == TextStyle::Markdown => draw_markdown(
+                    device,
+                    &area,
+                    dpi,
+                    body,
+                    &fonts,
+                    &mut state.rich,
+                    &mut state.scroll,
+                ),
                 Content::Text { body, style } => draw_text(
                     device,
                     &area,
@@ -1008,7 +1216,17 @@ fn paint(hwnd: HWND) {
                     height,
                 } => draw_image(device, &area, bgra, *width, *height),
                 Content::Folder { entries, total } => {
-                    draw_folder(device, &area, dpi, entries, *total, &fonts)
+                    let rows = draw_folder(
+                        device,
+                        &area,
+                        dpi,
+                        entries,
+                        *total,
+                        &fonts,
+                        !state.trail.is_empty(),
+                        state.hover,
+                    );
+                    state.rows = rows;
                 }
             }
         });
@@ -1124,6 +1342,9 @@ unsafe fn draw_text(
         TextStyle::Prose => body_font,
         TextStyle::Code => mono_font,
         TextStyle::Preformatted => grid_font,
+        // Markdown has its own path in `draw_markdown`; this is the fallback if
+        // it ever reaches the plain renderer.
+        TextStyle::Markdown => body_font,
     };
     let gutter = if code { scale(48, dpi) } else { 0 };
 
@@ -1396,6 +1617,447 @@ unsafe fn text_units(hdc: HDC, text: &str, rect: &mut RECT, flags: DRAW_TEXT_FOR
     DrawTextW(hdc, &mut units, rect, flags);
 }
 
+/// Draws a Markdown preview: headings at their own sizes, list markers, quote
+/// bars, fenced code on a slightly lighter band. Layout is cached per width.
+unsafe fn draw_markdown(
+    hdc: HDC,
+    area: &RECT,
+    dpi: u32,
+    body: &str,
+    fonts: &Fonts,
+    cache: &mut Option<RichLines>,
+    scroll: &mut i32,
+) {
+    let pad = scale(TEXT_PADDING, dpi);
+    let left = area.left + pad;
+    let right = area.right - pad;
+    let top = area.top + pad;
+    let bottom = area.bottom - pad;
+    let width = (right - left).max(1);
+    let viewport = (bottom - top).max(1);
+
+    let stale = cache
+        .as_ref()
+        .map(|layout| layout.width != width || layout.dpi != dpi)
+        .unwrap_or(true);
+
+    if stale {
+        *cache = Some(layout_markdown(hdc, body, width, dpi, fonts));
+    }
+
+    let Some(layout) = cache.as_ref() else {
+        return;
+    };
+
+    *scroll = (*scroll).clamp(0, (layout.total - viewport).max(0));
+
+    let mut y = top - *scroll;
+    for (index, line) in layout.lines.iter().enumerate() {
+        y += line.pad;
+        if y + line.height < top {
+            y += line.height;
+            continue;
+        }
+        if y > bottom {
+            break;
+        }
+
+        let line_left = left + line.indent;
+        match line.kind {
+            markdown::Kind::Rule => {
+                let rule = RECT {
+                    left: line_left,
+                    top: y + line.height / 2,
+                    right,
+                    bottom: y + line.height / 2 + scale(1, dpi).max(1),
+                };
+                fill(hdc, &rule, RULE);
+                y += line.height;
+                continue;
+            }
+            markdown::Kind::Code => {
+                // One continuous band per block, padded where the block starts
+                // and ends so the surrounding prose does not touch it.
+                let first = index == 0 || layout.lines[index - 1].kind != markdown::Kind::Code;
+                let last = layout
+                    .lines
+                    .get(index + 1)
+                    .map(|next| next.kind != markdown::Kind::Code)
+                    .unwrap_or(true);
+                let band = RECT {
+                    left: area.left,
+                    top: y - if first { scale(6, dpi) } else { 0 },
+                    right: area.right,
+                    bottom: y + line.height + if last { scale(6, dpi) } else { 0 },
+                };
+                fill(hdc, &band, CODE_BG);
+                let bar = RECT {
+                    left: area.left,
+                    top: band.top,
+                    right: area.left + scale(2, dpi),
+                    bottom: band.bottom,
+                };
+                fill(hdc, &bar, ACCENT);
+            }
+            markdown::Kind::Quote => {
+                let bar = RECT {
+                    left: line_left,
+                    top: y + scale(2, dpi),
+                    right: line_left + scale(2, dpi),
+                    bottom: y + line.height - scale(2, dpi),
+                };
+                fill(hdc, &bar, RULE);
+            }
+            _ => {}
+        }
+
+        let (font, color) = style_for_kind(line.kind, fonts);
+        let marker = marker_for(&line.kind);
+
+        let mut x = line_left
+            + if matches!(line.kind, markdown::Kind::Quote) {
+                scale(12, dpi)
+            } else if matches!(line.kind, markdown::Kind::Code) {
+                scale(10, dpi)
+            } else {
+                0
+            };
+
+        if let Some(marker) = marker {
+            let mut rect = RECT {
+                left: x,
+                top: y,
+                right,
+                bottom: y + line.height,
+            };
+            draw_run(hdc, &marker, font, ACCENT, &mut rect);
+            x += measure(hdc, &marker, font) + scale(6, dpi);
+            // The marker was drawn with the body face; the text follows it.
+        }
+
+        for (span, text) in &line.spans {
+            let span_font = match span {
+                markdown::Span::Code => fonts.mono,
+                markdown::Span::Strong
+                    if matches!(line.kind, markdown::Kind::Body)
+                        | matches!(line.kind, markdown::Kind::Bullet)
+                        | matches!(line.kind, markdown::Kind::Numbered(_))
+                        | matches!(line.kind, markdown::Kind::Quote) =>
+                {
+                    fonts.bold
+                }
+                _ => font,
+            };
+            let span_color = match span {
+                markdown::Span::Code => ACCENT,
+                _ => color,
+            };
+
+            let mut rect = RECT {
+                left: x,
+                top: y,
+                right,
+                bottom: y + line.height,
+            };
+            draw_run(hdc, text, span_font, span_color, &mut rect);
+            x += measure(hdc, text, span_font);
+        }
+
+        y += line.height;
+    }
+
+    // Same hairline scroll indicator as the plain text path.
+    if layout.total > viewport {
+        let track = RECT {
+            left: area.right + scale(4, dpi),
+            top: area.top,
+            right: area.right + scale(8, dpi),
+            bottom: area.bottom,
+        };
+        fill(hdc, &track, RULE);
+
+        let thumb_height = ((viewport * viewport) / layout.total).max(scale(28, dpi));
+        let travel = (viewport - thumb_height).max(0);
+        let offset =
+            (travel as i64 * *scroll as i64 / (layout.total - viewport).max(1) as i64) as i32;
+        let thumb = RECT {
+            left: track.left,
+            top: area.top + offset,
+            right: track.right,
+            bottom: area.top + offset + thumb_height,
+        };
+        fill(hdc, &thumb, DIM_FG);
+    }
+}
+
+fn style_for_kind(kind: markdown::Kind, fonts: &Fonts) -> (HFONT, COLORREF) {
+    match kind {
+        markdown::Kind::H1 => (fonts.h1, TITLE_FG),
+        markdown::Kind::H2 => (fonts.h2, TITLE_FG),
+        markdown::Kind::H3 => (fonts.h3, TITLE_FG),
+        markdown::Kind::Quote => (fonts.body, DIM_FG),
+        markdown::Kind::Code => (fonts.mono, BODY_FG),
+        _ => (fonts.body, BODY_FG),
+    }
+}
+
+fn marker_for(kind: &markdown::Kind) -> Option<String> {
+    match kind {
+        markdown::Kind::Bullet => Some("•".to_string()),
+        markdown::Kind::Numbered(number) => Some(format!("{number}.")),
+        _ => None,
+    }
+}
+
+/// Draws one run at `rect.left` and advances the rect past it.
+unsafe fn draw_run(hdc: HDC, text: &str, font: HFONT, color: COLORREF, rect: &mut RECT) {
+    if text.is_empty() || font.0.is_null() {
+        return;
+    }
+
+    let previous = SelectObject(hdc, HGDIOBJ(font.0));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, color);
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(hdc, &mut units, rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(hdc, previous);
+}
+
+unsafe fn measure(hdc: HDC, text: &str, font: HFONT) -> i32 {
+    if text.is_empty() || font.0.is_null() {
+        return 0;
+    }
+
+    let previous = SelectObject(hdc, HGDIOBJ(font.0));
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(hdc, &units, &mut size);
+    SelectObject(hdc, previous);
+    size.cx
+}
+
+/// Breaks Markdown lines into visual lines at `width`, keeping spans intact
+/// where they fit.
+unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fonts) -> RichLines {
+    let mut lines: Vec<VisLine> = Vec::new();
+    let mut total = 0;
+
+    for source in markdown::parse(body) {
+        let (font, _) = style_for_kind(source.kind, fonts);
+        let px = font_height(font);
+        let height = match source.kind {
+            markdown::Kind::H1 => px + scale(26, dpi),
+            markdown::Kind::H2 => px + scale(20, dpi),
+            markdown::Kind::H3 => px + scale(16, dpi),
+            markdown::Kind::Rule => scale(14, dpi),
+            markdown::Kind::Code => px + scale(6, dpi),
+            _ => px + scale(9, dpi),
+        };
+
+        let indent = source.indent * scale(18, dpi)
+            + if matches!(
+                source.kind,
+                markdown::Kind::Bullet | markdown::Kind::Numbered(_)
+            ) {
+                scale(8, dpi)
+            } else {
+                0
+            };
+
+        // Rule and blank lines have nothing to wrap. A blank source line is
+        // dropped outright: every block already carries its own breathing room,
+        // and honouring the empty line again doubles every gap.
+        if source.spans.iter().all(|(_, text)| text.is_empty()) {
+            if source.kind == markdown::Kind::Body {
+                continue;
+            }
+            total += height;
+            lines.push(VisLine {
+                kind: source.kind,
+                indent,
+                pad: 0,
+                height,
+                spans: Vec::new(),
+            });
+            continue;
+        }
+
+        let marker_width = match marker_for(&source.kind) {
+            Some(marker) => measure(hdc, &marker, font) + scale(6, dpi),
+            None => 0,
+        };
+        let available = (width - indent - marker_width).max(scale(80, dpi));
+
+        // Code blocks keep their own line breaks and are clipped, not wrapped.
+        let wrapped = if source.kind == markdown::Kind::Code {
+            vec![source.spans.clone()]
+        } else {
+            wrap_spans(hdc, &source.spans, available, font, fonts)
+        };
+
+        for (index, spans) in wrapped.into_iter().enumerate() {
+            total += height;
+            lines.push(VisLine {
+                kind: if index == 0 {
+                    source.kind
+                } else {
+                    // Continuation lines lose the bullet/number marker, so they
+                    // take over its width to keep the text flush.
+                    markdown::Kind::Body
+                },
+                indent: if index == 0 {
+                    indent
+                } else {
+                    indent + marker_width
+                },
+                pad: 0,
+                height,
+                spans,
+            });
+        }
+    }
+
+    // Blocks separate by the space above them: headings breathe, a paragraph
+    // that follows a code block or a rule is pushed off it, and the lines of a
+    // single block stay tight.
+    let mut previous: Option<markdown::Kind> = None;
+    for line in &mut lines {
+        let pad = match line.kind {
+            markdown::Kind::H1 => 14,
+            markdown::Kind::H2 => 22,
+            markdown::Kind::H3 => 18,
+            markdown::Kind::Quote => 12,
+            markdown::Kind::Rule => 16,
+            markdown::Kind::Code => 8,
+            _ => 0,
+        };
+        // Within a quote or a code block the padding only belongs at the top.
+        let same_block = matches!(
+            (previous, line.kind),
+            (Some(markdown::Kind::Code), markdown::Kind::Code)
+                | (Some(markdown::Kind::Quote), markdown::Kind::Quote)
+        );
+        let after_block = matches!(
+            previous,
+            Some(markdown::Kind::Code) | Some(markdown::Kind::Rule)
+        );
+
+        line.pad = if same_block {
+            0
+        } else if after_block && pad == 0 {
+            scale(10, dpi)
+        } else {
+            scale(pad, dpi)
+        };
+        total += line.pad;
+        previous = Some(line.kind);
+    }
+
+    RichLines {
+        width,
+        dpi,
+        total,
+        lines,
+    }
+}
+
+/// Greedy wrap across spans: measure with the span's own face so bold and code
+/// runs break at the same place they are drawn.
+unsafe fn wrap_spans(
+    hdc: HDC,
+    spans: &[(markdown::Span, String)],
+    width: i32,
+    line_font: HFONT,
+    fonts: &Fonts,
+) -> Vec<Vec<(markdown::Span, String)>> {
+    let mut out: Vec<Vec<(markdown::Span, String)>> = vec![Vec::new()];
+    let mut used = 0;
+
+    for (span, text) in spans {
+        let font = match span {
+            markdown::Span::Code => fonts.mono,
+            markdown::Span::Strong => fonts.bold,
+            markdown::Span::Text => line_font,
+        };
+
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut start = 0;
+
+        while start < units.len() {
+            let rest = &units[start..];
+            let room = (width - used).max(1);
+
+            let mut fitted: i32 = 0;
+            let mut size = SIZE::default();
+            let previous = SelectObject(hdc, HGDIOBJ(font.0));
+            let _ = GetTextExtentExPointW(
+                hdc,
+                PCWSTR(rest.as_ptr()),
+                rest.len() as i32,
+                room,
+                Some(&mut fitted),
+                None,
+                &mut size,
+            );
+            SelectObject(hdc, previous);
+
+            if fitted <= 0 {
+                // Not even one glyph fits: start a new line unless this one is
+                // already empty, in which case a single character must go out.
+                if out.last().map(|line| line.is_empty()).unwrap_or(true) {
+                    fitted = 1;
+                } else {
+                    out.push(Vec::new());
+                    used = 0;
+                    continue;
+                }
+            }
+
+            let take = break_point(rest, (fitted as usize).min(rest.len()));
+            let piece = String::from_utf16_lossy(&rest[..take]);
+            used += measure(hdc, &piece, font);
+
+            if let Some(last) = out.last_mut() {
+                // Only the span that ends the line may absorb the piece: the
+                // runs of one visual line are laid out in order, so merging
+                // into an earlier run would shuffle the text.
+                match last.last_mut() {
+                    Some((kind, existing)) if *kind == *span => existing.push_str(&piece),
+                    _ => last.push((*span, piece)),
+                }
+            }
+
+            start += take;
+            while start < units.len() && units[start] == u16::from(b' ') {
+                used += measure(hdc, " ", font);
+                start += 1;
+            }
+
+            if start < units.len() {
+                out.push(Vec::new());
+                used = 0;
+            }
+        }
+    }
+
+    out
+}
+
+fn font_height(font: HFONT) -> i32 {
+    unsafe {
+        let hdc = windows::Win32::Graphics::Gdi::GetDC(None);
+        if hdc.is_invalid() {
+            return 20;
+        }
+        let previous = SelectObject(hdc, HGDIOBJ(font.0));
+        let mut metrics = TEXTMETRICW::default();
+        let _ = GetTextMetricsW(hdc, &mut metrics);
+        SelectObject(hdc, previous);
+        let _ = windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc);
+        (metrics.tmHeight + metrics.tmExternalLeading).max(1)
+    }
+}
+
 unsafe fn draw_centered(hdc: HDC, area: &RECT, text: &str, fonts: &Fonts, color: COLORREF) {
     let width = area.right - area.left;
 
@@ -1506,6 +2168,8 @@ unsafe fn draw_image(hdc: HDC, area: &RECT, bgra: &[u8], width: i32, height: i32
     }
 }
 
+/// Draws the folder card and returns the rows that can be clicked.
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_folder(
     hdc: HDC,
     area: &RECT,
@@ -1513,7 +2177,9 @@ unsafe fn draw_folder(
     entries: &[(String, bool)],
     total: usize,
     fonts: &Fonts,
-) {
+    can_go_up: bool,
+    hover: Option<usize>,
+) -> Vec<FolderRow> {
     let mut summary = RECT {
         left: area.left,
         top: area.top,
@@ -1529,27 +2195,92 @@ unsafe fn draw_folder(
         DT_LEFT | DT_SINGLELINE,
     );
 
-    let row_height = scale(27, dpi);
-    let mut y = area.top + scale(36, dpi);
+    if can_go_up {
+        let mut hint = RECT {
+            left: area.right - scale(220, dpi),
+            top: area.top,
+            right: area.right,
+            bottom: area.top + scale(30, dpi),
+        };
+        text_out(
+            hdc,
+            "单击文件夹进入 · Backspace 返回",
+            &mut hint,
+            fonts.body,
+            DIM_FG,
+            DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    }
+
+    let row_height = scale(30, dpi);
+    let mut y = area.top + scale(38, dpi);
+    let mut rows = Vec::new();
+
+    // The way back: only shown once the preview has walked into a sub folder.
+    if can_go_up {
+        let rect = RECT {
+            left: area.left,
+            top: y,
+            right: area.right,
+            bottom: y + row_height,
+        };
+        if hover == Some(rows.len()) {
+            fill(hdc, &rect, HEADER_BG);
+        }
+        let mut row = RECT {
+            left: rect.left + scale(4, dpi),
+            ..rect
+        };
+        text_out(
+            hdc,
+            "←   ..",
+            &mut row,
+            fonts.body,
+            ACCENT,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        rows.push(FolderRow {
+            top: rect.top,
+            bottom: rect.bottom,
+            action: RowAction::Up,
+        });
+        y += row_height;
+    }
 
     for (name, is_dir) in entries {
         if y + row_height > area.bottom {
             break;
         }
 
-        let marker = if *is_dir { "▸" } else { "·" };
-        let mut row = RECT {
-            left: area.left + scale(2, dpi),
+        let rect = RECT {
+            left: area.left,
             top: y,
             right: area.right,
             bottom: y + row_height,
+        };
+
+        if *is_dir {
+            if hover == Some(rows.len()) {
+                fill(hdc, &rect, HEADER_BG);
+            }
+            rows.push(FolderRow {
+                top: rect.top,
+                bottom: rect.bottom,
+                action: RowAction::Enter(name.clone()),
+            });
+        }
+
+        let marker = if *is_dir { "▸" } else { "·" };
+        let mut row = RECT {
+            left: rect.left + scale(4, dpi),
+            ..rect
         };
         text_out(
             hdc,
             &format!("{marker}   {name}"),
             &mut row,
             fonts.body,
-            if *is_dir { TITLE_FG } else { BODY_FG },
+            if *is_dir { TITLE_FG } else { DIM_FG },
             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
@@ -1558,7 +2289,7 @@ unsafe fn draw_folder(
 
     if total > entries.len() {
         let mut more = RECT {
-            left: area.left + scale(2, dpi),
+            left: area.left + scale(4, dpi),
             top: y + scale(2, dpi),
             right: area.right,
             bottom: y + scale(28, dpi),
@@ -1572,6 +2303,8 @@ unsafe fn draw_folder(
             DT_LEFT | DT_SINGLELINE,
         );
     }
+
+    rows
 }
 
 fn fit_into(width: i32, height: i32, max_w: i32, max_h: i32) -> (i32, i32) {
