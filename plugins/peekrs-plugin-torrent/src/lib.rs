@@ -141,26 +141,28 @@ fn summarize(path: &str) -> Result<PreviewResult, String> {
         .map(|raw| String::from_utf8_lossy(raw).into_owned())
         .unwrap_or_else(|| "（未声明）".to_string());
 
+    // `label\tvalue`: the host aligns the second column, which no amount of
+    // space padding can do once CJK and Latin labels share a card.
     let mut body = String::new();
-    body.push_str(&format!("名称      {name}\n"));
-    body.push_str(&format!("总大小    {}\n", human_size(total)));
+    body.push_str(&format!("名称\t{name}\n"));
+    body.push_str(&format!("总大小\t{}\n", human_size(total)));
     if let Some(count) = files {
-        body.push_str(&format!("文件数    {count} 个\n"));
+        body.push_str(&format!("文件数\t{count} 个\n"));
     }
     body.push_str(&format!(
-        "分片      {} × {} 片\n",
+        "分片\t{} × {} 片\n",
         human_size(piece_length),
         pieces
     ));
     body.push_str(&format!(
-        "类型      {}\n",
+        "类型\t{}\n",
         if private {
             "私有种子"
         } else {
             "公开种子"
         }
     ));
-    body.push_str(&format!("Tracker   {trackers}\n"));
+    body.push_str(&format!("Tracker\t{trackers}\n"));
 
     Ok(PreviewResult::text(&body))
 }

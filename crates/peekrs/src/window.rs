@@ -30,12 +30,13 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    GetMonitorInfoW, GetStockObject, GetTextExtentExPointW, GetTextMetricsW, InvalidateRect,
-    MonitorFromPoint, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
-    BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK,
-    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HALFTONE, HDC, HFONT,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TEXTMETRICW, TRANSPARENT,
+    GetMonitorInfoW, GetStockObject, GetTextExtentExPointW, GetTextExtentPoint32W, GetTextMetricsW,
+    InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor,
+    StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS,
+    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
+    FONT_QUALITY, HALFTONE, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -87,8 +88,20 @@ const TEXT_PADDING: i32 = 12;
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
-static PENDING: Mutex<Option<(u64, Rendered)>> = Mutex::new(None);
+static PENDING: Mutex<Option<(u64, Rendered, bool)>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// How a text preview is laid out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextStyle {
+    /// Prose: proportional face, wrapped to the content width.
+    Prose,
+    /// Source: monospace, line numbers, long lines clipped instead of wrapped.
+    Code,
+    /// Text produced by a plugin: monospace like code but without the gutter,
+    /// because plugins align columns with spaces.
+    Preformatted,
+}
 
 enum Content {
     Empty,
@@ -101,8 +114,7 @@ enum Content {
     },
     Text {
         body: String,
-        /// Monospace and unwrapped: source code, JSON, logs.
-        code: bool,
+        style: TextStyle,
     },
     Folder {
         entries: Vec<(String, bool)>,
@@ -118,6 +130,9 @@ struct Fonts {
     title: HFONT,
     body: HFONT,
     mono: HFONT,
+    /// Fixed-cell face with East Asian glyphs: plugins align columns with
+    /// spaces, and a CJK label has to occupy exactly two cells for that to hold.
+    grid: HFONT,
 }
 
 /// Wrapped text, cached per size: wrapping every line of a 2 MB log on every
@@ -125,8 +140,11 @@ struct Fonts {
 struct TextLines {
     width: i32,
     dpi: u32,
-    code: bool,
+    style: TextStyle,
     line_height: i32,
+    /// X offset of the second column in preformatted text, derived from the
+    /// widest `label\tvalue` prefix so plugin cards line up.
+    column: i32,
     lines: Vec<String>,
 }
 
@@ -301,9 +319,9 @@ impl State {
         let window = self.hwnd.0 as isize;
 
         std::thread::spawn(move || {
-            let rendered = render_file(&path);
+            let (rendered, from_plugin) = render_file(&path);
             *PENDING.lock().unwrap_or_else(|error| error.into_inner()) =
-                Some((generation, rendered));
+                Some((generation, rendered, from_plugin));
             unsafe {
                 let _ = PostMessageW(
                     Some(HWND(window as *mut c_void)),
@@ -321,7 +339,7 @@ impl State {
             .unwrap_or_else(|error| error.into_inner())
             .take();
 
-        let Some((generation, rendered)) = pending else {
+        let Some((generation, rendered, from_plugin)) = pending else {
             return;
         };
         // A newer space press or arrow move has already superseded this result.
@@ -329,7 +347,13 @@ impl State {
             return;
         }
 
-        let code = self.path.as_deref().map(is_code).unwrap_or(false);
+        let style = if from_plugin {
+            TextStyle::Preformatted
+        } else if self.path.as_deref().map(is_code).unwrap_or(false) {
+            TextStyle::Code
+        } else {
+            TextStyle::Prose
+        };
 
         self.text = None;
         self.scroll = 0;
@@ -344,7 +368,7 @@ impl State {
                 width,
                 height,
             },
-            Rendered::Text(body) => Content::Text { body, code },
+            Rendered::Text(body) => Content::Text { body, style },
             Rendered::Folder { entries, total } => Content::Folder { entries, total },
             Rendered::Message(message) => Content::Message(message),
         };
@@ -455,6 +479,7 @@ impl State {
             title: make(16, 600, w!("Microsoft YaHei UI")),
             body: make(13, 400, w!("Microsoft YaHei UI")),
             mono: make(13, 400, w!("Cascadia Mono")),
+            grid: make(13, 400, w!("NSimSun")),
         };
 
         if self.fonts.body.0.is_null() {
@@ -465,6 +490,9 @@ impl State {
         }
         if self.fonts.mono.0.is_null() {
             self.fonts.mono = make(13, 400, w!("Consolas"));
+        }
+        if self.fonts.grid.0.is_null() {
+            self.fonts.grid = self.fonts.mono;
         }
     }
 
@@ -506,8 +534,10 @@ impl State {
 }
 
 /// Renders one file, plugins first. Panics are contained here so a broken
-/// plugin can only fail its own preview.
-fn render_file(path: &Path) -> Rendered {
+/// plugin can only fail its own preview. The flag says whether a plugin
+/// produced the result: its text keeps its own spacing instead of being
+/// re-flowed as prose.
+fn render_file(path: &Path) -> (Rendered, bool) {
     let _guard = RENDER_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -524,11 +554,17 @@ fn render_file(path: &Path) -> Rendered {
         None
     });
 
-    from_plugin
-        .or_else(|| catch_unwind(AssertUnwindSafe(|| crate::render::builtin(path))).unwrap_or(None))
+    if let Some(rendered) = from_plugin {
+        return (rendered, true);
+    }
+
+    let rendered = catch_unwind(AssertUnwindSafe(|| crate::render::builtin(path)))
+        .unwrap_or(None)
         .unwrap_or_else(|| {
             Rendered::Message(format!("没有可以预览这个文件的方式：{}", path.display()))
-        })
+        });
+
+    (rendered, false)
 }
 
 /// Previous/next file in the same folder, in case-insensitive name order.
@@ -584,8 +620,12 @@ fn fit_size(content: &Content, dpi: u32) -> (i32, i32) {
                 (draw_h + chrome_h).max(scale(340, dpi)).min(max_h),
             )
         }
-        Content::Text { code, .. } => {
-            let width = if *code { 1000 } else { 900 };
+        Content::Text { style, .. } => {
+            let width = if *style == TextStyle::Prose {
+                900
+            } else {
+                1000
+            };
             clamp(scale(width, dpi), scale(660, dpi))
         }
         Content::Folder { .. } => clamp(scale(780, dpi), scale(620, dpi)),
@@ -944,19 +984,21 @@ fn paint(hwnd: HWND) {
             let fonts = state.fonts;
             let body_font = fonts.body;
             let mono_font = fonts.mono;
+            let grid_font = fonts.grid;
 
             match &mut state.content {
                 Content::Empty => {}
                 Content::Loading => draw_centered(device, &area, "正在生成预览…", &fonts, DIM_FG),
                 Content::Message(text) => draw_centered(device, &area, text, &fonts, DIM_FG),
-                Content::Text { body, code } => draw_text(
+                Content::Text { body, style } => draw_text(
                     device,
                     &area,
                     dpi,
                     body,
-                    *code,
+                    *style,
                     body_font,
                     mono_font,
+                    grid_font,
                     &mut state.text,
                     &mut state.scroll,
                 ),
@@ -1069,14 +1111,20 @@ unsafe fn draw_text(
     area: &RECT,
     dpi: u32,
     body: &str,
-    code: bool,
+    style: TextStyle,
     body_font: HFONT,
     mono_font: HFONT,
+    grid_font: HFONT,
     cache: &mut Option<TextLines>,
     scroll: &mut i32,
 ) {
     let pad = scale(TEXT_PADDING, dpi);
-    let font = if code { mono_font } else { body_font };
+    let code = style == TextStyle::Code;
+    let font = match style {
+        TextStyle::Prose => body_font,
+        TextStyle::Code => mono_font,
+        TextStyle::Preformatted => grid_font,
+    };
     let gutter = if code { scale(48, dpi) } else { 0 };
 
     let left = area.left + pad;
@@ -1088,7 +1136,7 @@ unsafe fn draw_text(
 
     let stale = cache
         .as_ref()
-        .map(|layout| layout.width != width || layout.dpi != dpi || layout.code != code)
+        .map(|layout| layout.width != width || layout.dpi != dpi || layout.style != style)
         .unwrap_or(true);
 
     if stale {
@@ -1097,14 +1145,20 @@ unsafe fn draw_text(
         let _ = GetTextMetricsW(hdc, &mut metrics);
 
         let line_height = (metrics.tmHeight + metrics.tmExternalLeading + scale(4, dpi)).max(1);
-        let lines = wrap(body, hdc, width, code);
+        let lines = wrap(body, hdc, width, style != TextStyle::Prose);
+        let column = if style == TextStyle::Preformatted {
+            column_width(hdc, &lines, dpi)
+        } else {
+            0
+        };
         SelectObject(hdc, previous);
 
         *cache = Some(TextLines {
             width,
             dpi,
-            code,
+            style,
             line_height,
+            column,
             lines,
         });
     }
@@ -1151,6 +1205,28 @@ unsafe fn draw_text(
             bottom: y + layout.line_height,
         };
         SetTextColor(hdc, BODY_FG);
+
+        // Plugin text may use `label\tvalue`: the value starts on the shared
+        // column so the card reads as a table even when the labels mix CJK and
+        // Latin, which no font keeps aligned by spaces alone.
+        if !code && layout.column > 0 {
+            if let Some((label, value)) = line.split_once('\t') {
+                text_units(hdc, label, &mut rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+                let mut value_rect = RECT {
+                    left: rect.left + layout.column,
+                    top: y,
+                    right,
+                    bottom: y + layout.line_height,
+                };
+                text_units(
+                    hdc,
+                    value,
+                    &mut value_rect,
+                    DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                continue;
+            }
+        }
         // Long lines in code are clipped, not wrapped: a wrapped source line is
         // harder to read than one that runs off the edge.
         let flags = DT_LEFT
@@ -1197,7 +1273,7 @@ unsafe fn draw_text(
 /// Breaks `body` into lines that fit `width` pixels, using the real font
 /// metrics; `GetTextExtentExPointW` reports how many characters fit, so this
 /// stays correct for CJK, emoji and proportional fonts alike.
-fn wrap(body: &str, hdc: HDC, width: i32, code: bool) -> Vec<String> {
+fn wrap(body: &str, hdc: HDC, width: i32, verbatim: bool) -> Vec<String> {
     /// Enough for any preview worth reading, small enough to stay instant.
     const MAX_LINES: usize = 6000;
 
@@ -1212,7 +1288,7 @@ fn wrap(body: &str, hdc: HDC, width: i32, code: bool) -> Vec<String> {
             continue;
         }
 
-        if code {
+        if verbatim {
             lines.push(line);
             if lines.len() >= MAX_LINES {
                 break;
@@ -1263,6 +1339,32 @@ fn wrap(body: &str, hdc: HDC, width: i32, code: bool) -> Vec<String> {
     }
 
     lines
+}
+
+/// Widest `label` before the tab in a preformatted block, plus a gap: the two
+/// columns of a plugin card then start at the same x on every row.
+fn column_width(hdc: HDC, lines: &[String], dpi: u32) -> i32 {
+    let mut widest = 0;
+
+    for line in lines {
+        if let Some((label, _)) = line.split_once('\t') {
+            let units: Vec<u16> = label.encode_utf16().collect();
+            if units.is_empty() {
+                continue;
+            }
+            let mut size = SIZE::default();
+            unsafe {
+                let _ = GetTextExtentPoint32W(hdc, &units, &mut size);
+            }
+            widest = widest.max(size.cx);
+        }
+    }
+
+    if widest == 0 {
+        0
+    } else {
+        widest + scale(18, dpi)
+    }
 }
 
 /// Picks the cut inside a run of characters that fits the width: at the last
