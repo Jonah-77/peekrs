@@ -123,9 +123,11 @@ fn try_text(path: &Path) -> Option<Rendered> {
         return Some(Rendered::Text(String::new()));
     }
 
-    // A NUL byte in the first few KiB is the cheapest reliable "this is binary"
-    // test, and keeps peekrs from dumping executables into an edit control.
-    if bytes.iter().take(8192).any(|byte| *byte == 0) && !looks_like_utf16(&bytes) {
+    // Two cheap tests separate text from everything else: UTF-16 is the one
+    // format that legitimately carries NUL bytes, and a high share of control
+    // characters means this is a binary container that happened to hold no NUL
+    // in its first block (zip and mp4 both do that).
+    if !looks_like_utf16(&bytes) && looks_binary(&bytes) {
         return None;
     }
 
@@ -144,6 +146,22 @@ fn try_text(path: &Path) -> Option<Rendered> {
 
 fn looks_like_utf16(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
+/// True when the bytes are clearly not text: any NUL at all, or more than 3%
+/// control characters other than tab/CR/LF.
+fn looks_binary(bytes: &[u8]) -> bool {
+    if bytes.iter().any(|byte| *byte == 0) {
+        return true;
+    }
+
+    let sample = &bytes[..bytes.len().min(8192)];
+    let controls = sample
+        .iter()
+        .filter(|byte| **byte < 0x09 || (**byte > 0x0D && **byte < 0x20))
+        .count();
+
+    controls * 100 / sample.len().max(1) > 3
 }
 
 fn decode(bytes: &[u8]) -> String {
@@ -181,5 +199,21 @@ mod tests {
     fn decodes_utf16le() {
         let body = decode(&[0xFF, 0xFE, 0x60, 0x4F, 0x7D, 0x59]);
         assert_eq!(body, "你好");
+    }
+
+    #[test]
+    fn text_is_not_binary() {
+        assert!(!looks_binary("款号,数量\n17618,120\n".as_bytes()));
+        assert!(!looks_binary("# 标题\n\n- 列表项\n".as_bytes()));
+        assert!(!looks_binary(b"{\"name\":\"peekrs\"}"));
+    }
+
+    #[test]
+    fn containers_are_binary() {
+        // A run of low control bytes with no NUL in sight - the shape that used
+        // to slip through and get dumped into the text control.
+        let bytes: Vec<u8> = (1..=64u8).collect();
+        assert!(looks_binary(&bytes));
+        assert!(looks_binary(&[0x50, 0x4B, 0x03, 0x04, 0x00, 0x00]));
     }
 }
