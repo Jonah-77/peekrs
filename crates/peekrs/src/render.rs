@@ -151,7 +151,7 @@ fn looks_like_utf16(bytes: &[u8]) -> bool {
 /// True when the bytes are clearly not text: any NUL at all, or more than 3%
 /// control characters other than tab/CR/LF.
 fn looks_binary(bytes: &[u8]) -> bool {
-    if bytes.iter().any(|byte| *byte == 0) {
+    if bytes.contains(&0) {
         return true;
     }
 
