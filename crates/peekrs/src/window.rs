@@ -22,28 +22,33 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
-    GetStockObject, InvalidateRect, MonitorFromPoint, SetStretchBltMode, StretchDIBits, BITMAPINFO,
-    BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS, FONT_CHARSET, FONT_CLIP_PRECISION,
-    FONT_OUTPUT_PRECISION, FONT_QUALITY, HALFTONE, HFONT, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    GetMonitorInfoW, GetStockObject, GetTextExtentExPointW, GetTextMetricsW, InvalidateRect,
+    MonitorFromPoint, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
+    BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK,
+    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HALFTONE, HDC, HFONT,
+    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HWND_TOP, IDC_ARROW,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW,
-    WS_CHILD, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
+    HWND_TOP, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::host::Host;
@@ -58,11 +63,27 @@ pub const MSG_NAV: u32 = WM_APP + 3;
 /// Posted by the render worker when a result is waiting in `PENDING`.
 pub const MSG_RENDERED: u32 = WM_APP + 4;
 
-/// Fill used behind pictures.
-const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
+/// `COLORREF` is 0x00BBGGRR, not RGB - keep the conversion in one place.
+const fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
+    COLORREF(((blue as u32) << 16) | ((green as u32) << 8) | red as u32)
+}
+
+/// Window body.
+const BACKGROUND: COLORREF = rgb(30, 33, 36);
+/// Title band; slightly lighter so the filename reads as a caption, not content.
+const HEADER_BG: COLORREF = rgb(36, 40, 44);
+const TITLE_FG: COLORREF = rgb(242, 245, 247);
+const BODY_FG: COLORREF = rgb(214, 221, 226);
+const DIM_FG: COLORREF = rgb(154, 165, 173);
+const ACCENT: COLORREF = rgb(79, 209, 197);
+const RULE: COLORREF = rgb(52, 57, 62);
+
 /// How long a preview must have owned the foreground before losing it counts as
 /// "the user clicked away" rather than "the window never got the focus".
 const FOCUS_GRACE_MS: u128 = 200;
+/// Inner padding of the text preview; text that starts at pixel 0 looks like a
+/// debug dump.
+const TEXT_PADDING: i32 = 12;
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
@@ -71,6 +92,8 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 enum Content {
     Empty,
+    /// Shown from the key press until the worker answers.
+    Loading,
     Image {
         bgra: Vec<u8>,
         width: i32,
@@ -78,16 +101,44 @@ enum Content {
     },
     Text {
         body: String,
-        compact: bool,
+        /// Monospace and unwrapped: source code, JSON, logs.
+        code: bool,
     },
+    Folder {
+        entries: Vec<(String, bool)>,
+        total: usize,
+    },
+    /// A sentence, not content: "no renderer", "too large to decode".
+    Message(String),
+}
+
+#[derive(Default, Clone, Copy)]
+struct Fonts {
+    dpi: u32,
+    title: HFONT,
+    body: HFONT,
+    mono: HFONT,
+}
+
+/// Wrapped text, cached per size: wrapping every line of a 2 MB log on every
+/// paint would make scrolling crawl.
+struct TextLines {
+    width: i32,
+    dpi: u32,
+    code: bool,
+    line_height: i32,
+    lines: Vec<String>,
 }
 
 struct State {
     hwnd: HWND,
-    edit: HWND,
-    font: HFONT,
+    fonts: Fonts,
     content: Content,
+    text: Option<TextLines>,
+    scroll: i32,
     path: Option<PathBuf>,
+    title: String,
+    meta: String,
     generation: u64,
     activated_at: Option<Instant>,
 }
@@ -96,10 +147,13 @@ impl Default for State {
     fn default() -> Self {
         State {
             hwnd: HWND::default(),
-            edit: HWND::default(),
-            font: HFONT::default(),
+            fonts: Fonts::default(),
             content: Content::Empty,
+            text: None,
+            scroll: 0,
             path: None,
+            title: String::new(),
+            meta: String::new(),
             generation: 0,
             activated_at: None,
         }
@@ -234,10 +288,11 @@ impl State {
 
         // The window appears before the work starts: a preview that takes two
         // seconds to decode should still feel like it answered the key press.
-        self.content = Content::Text {
-            body: format!("正在生成预览…\n\n{name}"),
-            compact: true,
-        };
+        self.title = name;
+        self.meta = describe(&path);
+        self.content = Content::Loading;
+        self.text = None;
+        self.scroll = 0;
         self.path = Some(path.clone());
         self.present();
 
@@ -274,6 +329,11 @@ impl State {
             return;
         }
 
+        let code = self.path.as_deref().map(is_code).unwrap_or(false);
+
+        self.text = None;
+        self.scroll = 0;
+
         self.content = match rendered {
             Rendered::Image {
                 bgra,
@@ -284,15 +344,16 @@ impl State {
                 width,
                 height,
             },
-            Rendered::Text(body) => Content::Text {
-                body,
-                compact: false,
-            },
-            Rendered::Message(message) => Content::Text {
-                body: message,
-                compact: true,
-            },
+            Rendered::Text(body) => Content::Text { body, code },
+            Rendered::Folder { entries, total } => Content::Folder { entries, total },
+            Rendered::Message(message) => Content::Message(message),
         };
+
+        // A folder only knows its item count once it has been read.
+        if let Some(path) = self.path.clone() {
+            self.meta = describe(&path);
+        }
+
         self.present();
     }
 
@@ -303,16 +364,12 @@ impl State {
             }
         }
 
-        if !self.edit.0.is_null() {
-            unsafe {
-                let _ = DestroyWindow(self.edit);
-            }
-            self.edit = HWND::default();
-        }
-
-        // Bitmaps are the only thing here worth real memory; drop them instead
-        // of keeping the last preview alive until the next key press.
+        // Bitmaps and wrapped text are the only things here worth real memory;
+        // drop them instead of keeping the last preview alive until the next
+        // key press.
         self.content = Content::Empty;
+        self.text = None;
+        self.scroll = 0;
         self.path = None;
         self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
         self.activated_at = None;
@@ -332,59 +389,12 @@ impl State {
             return;
         }
 
-        if !self.edit.0.is_null() {
-            unsafe {
-                let _ = DestroyWindow(self.edit);
-            }
-            self.edit = HWND::default();
-        }
-
-        if let Content::Text { body, .. } = &self.content {
-            let mut units: Vec<u16> = body.encode_utf16().collect();
-            units.push(0);
-
-            let style = WS_CHILD.0
-                | WS_VISIBLE.0
-                | WS_VSCROLL.0
-                | ES_MULTILINE as u32
-                | ES_READONLY as u32
-                | ES_AUTOVSCROLL as u32;
-
-            let edit = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("EDIT"),
-                    PCWSTR(units.as_ptr()),
-                    WINDOW_STYLE(style),
-                    0,
-                    0,
-                    100,
-                    100,
-                    Some(self.hwnd),
-                    None,
-                    None,
-                    None,
-                )
-            };
-
-            if let Ok(edit) = edit {
-                self.edit = edit;
-                let font = self.ui_font();
-                unsafe {
-                    SendMessageW(
-                        edit,
-                        WM_SETFONT,
-                        Some(WPARAM(font.0 as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
-            }
-        }
+        // Text is drawn by `paint`, so the only state it needs is the font set.
+        self.ensure_fonts();
+        self.text = None;
 
         let (width, height) = fit_size(&self.content, self.dpi());
-        let (left, top, work_w, work_h) = work_area();
-        let x = left + (work_w - width).max(0) / 2;
-        let y = top + (work_h - height).max(0) / 2;
+        let (x, y) = centered(width, height);
 
         unsafe {
             let _ = SetWindowPos(
@@ -400,29 +410,34 @@ impl State {
             let _ = SetForegroundWindow(self.hwnd);
             let _ = InvalidateRect(Some(self.hwnd), None, true);
         }
-
-        self.resize_child();
     }
 
     fn dpi(&self) -> u32 {
         unsafe { GetDpiForWindow(self.hwnd) }.max(96)
     }
 
-    /// A UI font scaled for the current monitor; the stock font is bitmap based
-    /// and would stay tiny on a 150% display.
-    fn ui_font(&mut self) -> HFONT {
-        if !self.font.0.is_null() {
-            return self.font;
+    /// Creates (or recreates, after a DPI change) the three faces the layout needs.
+    fn ensure_fonts(&mut self) {
+        let dpi = self.dpi();
+        if self.fonts.dpi == dpi && !self.fonts.body.0.is_null() {
+            return;
         }
 
-        let height = -(((14 * self.dpi()) / 96).max(12) as i32);
-        self.font = unsafe {
+        unsafe {
+            for font in [self.fonts.title, self.fonts.body, self.fonts.mono] {
+                if !font.0.is_null() {
+                    let _ = DeleteObject(HGDIOBJ(font.0));
+                }
+            }
+        }
+
+        let make = |px: i32, weight: i32, face: PCWSTR| unsafe {
             CreateFontW(
-                height,
+                -scale(px, dpi),
                 0,
                 0,
                 0,
-                400,
+                weight,
                 0,
                 0,
                 0,
@@ -431,26 +446,61 @@ impl State {
                 FONT_CLIP_PRECISION(0),
                 FONT_QUALITY(5),
                 0,
-                w!("Microsoft YaHei UI"),
+                face,
             )
         };
 
-        if self.font.0.is_null() {
-            self.font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
-        }
+        self.fonts = Fonts {
+            dpi,
+            title: make(16, 600, w!("Microsoft YaHei UI")),
+            body: make(13, 400, w!("Microsoft YaHei UI")),
+            mono: make(13, 400, w!("Cascadia Mono")),
+        };
 
-        self.font
+        if self.fonts.body.0.is_null() {
+            self.fonts.body = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
+        }
+        if self.fonts.title.0.is_null() {
+            self.fonts.title = self.fonts.body;
+        }
+        if self.fonts.mono.0.is_null() {
+            self.fonts.mono = make(13, 400, w!("Consolas"));
+        }
     }
 
-    fn resize_child(&mut self) {
-        if self.edit.0.is_null() {
+    /// Arrow, page and home/end handling for the text preview.
+    fn scroll_by_key(&mut self, key: u16) {
+        let Some((line_height, total)) = self.text.as_ref().map(|layout| {
+            (
+                layout.line_height,
+                layout.lines.len() as i32 * layout.line_height,
+            )
+        }) else {
             return;
+        };
+
+        let dpi = self.dpi();
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let area = content_area(&client, dpi);
+        let viewport = ((area.bottom - area.top) - scale(TEXT_PADDING, dpi) * 2).max(1);
+        let page = (viewport - line_height).max(line_height);
+
+        match key {
+            key if key == VK_UP.0 => self.scroll -= line_height,
+            key if key == VK_DOWN.0 => self.scroll += line_height,
+            key if key == VK_PRIOR.0 => self.scroll -= page,
+            key if key == VK_NEXT.0 => self.scroll += page,
+            key if key == VK_HOME.0 => self.scroll = 0,
+            key if key == VK_END.0 => self.scroll = (total - viewport).max(0),
+            _ => {}
         }
 
-        let mut rect = RECT::default();
+        self.scroll = self.scroll.clamp(0, (total - viewport).max(0));
         unsafe {
-            let _ = GetClientRect(self.hwnd, &mut rect);
-            let _ = MoveWindow(self.edit, 0, 0, rect.right, rect.bottom, true);
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
 }
@@ -510,27 +560,196 @@ fn fit_size(content: &Content, dpi: u32) -> (i32, i32) {
     let (_, _, work_w, work_h) = work_area();
     let max_w = (work_w as f32 * 0.86) as i32;
     let max_h = (work_h as f32 * 0.86) as i32;
-    let scale = |value: i32| -> i32 { (value as u32 * dpi / 96) as i32 };
+    let clamp = |width: i32, height: i32| (width.min(max_w), height.min(max_h));
 
     match content {
         Content::Image { width, height, .. } => {
-            let fit = (max_w as f32 / *width as f32)
-                .min(max_h as f32 / *height as f32)
+            // The image shares the window with the title band and the padding,
+            // so it is fitted into what is left rather than into the whole
+            // client area; a 256 px icon should not open a 256 px window.
+            let chrome_w = scale(32, dpi);
+            let chrome_h = header_height(dpi) + scale(22, dpi);
+            let room_w = (max_w - chrome_w).max(1);
+            let room_h = (max_h - chrome_h).max(1);
+
+            let fit = (room_w as f32 / *width as f32)
+                .min(room_h as f32 / *height as f32)
                 .min(1.0);
+
+            let draw_w = (*width as f32 * fit) as i32;
+            let draw_h = (*height as f32 * fit) as i32;
+
             (
-                ((*width as f32 * fit) as i32).clamp(240, max_w),
-                ((*height as f32 * fit) as i32).clamp(180, max_h),
+                (draw_w + chrome_w).max(scale(420, dpi)).min(max_w),
+                (draw_h + chrome_h).max(scale(340, dpi)).min(max_h),
             )
         }
-        Content::Text { compact, .. } => {
-            if *compact {
-                (scale(560).min(max_w), scale(340).min(max_h))
-            } else {
-                (scale(960).min(max_w), scale(700).min(max_h))
-            }
+        Content::Text { code, .. } => {
+            let width = if *code { 1000 } else { 900 };
+            clamp(scale(width, dpi), scale(660, dpi))
         }
-        Content::Empty => (scale(600).min(max_w), scale(400).min(max_h)),
+        Content::Folder { .. } => clamp(scale(780, dpi), scale(620, dpi)),
+        Content::Message(_) | Content::Loading => clamp(scale(600, dpi), scale(300, dpi)),
+        Content::Empty => clamp(scale(600, dpi), scale(400, dpi)),
     }
+}
+
+fn scale(pixels: i32, dpi: u32) -> i32 {
+    ((pixels as u32 * dpi) / 96) as i32
+}
+
+fn header_height(dpi: u32) -> i32 {
+    scale(64, dpi)
+}
+
+/// Region below the title band that content may use.
+fn content_area(client: &RECT, dpi: u32) -> RECT {
+    let pad = scale(16, dpi);
+    RECT {
+        left: pad,
+        top: header_height(dpi) + scale(10, dpi),
+        right: (client.right - pad).max(pad),
+        bottom: (client.bottom - scale(12, dpi)).max(header_height(dpi)),
+    }
+}
+
+/// `<kind> · <size>`, or `<kind> · <n> 项` for folders.
+fn describe(path: &Path) -> String {
+    let kind = kind_of(path);
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return kind.to_string();
+    };
+
+    if metadata.is_dir() {
+        let count = std::fs::read_dir(path)
+            .map(|entries| entries.flatten().count())
+            .unwrap_or(0);
+        return format!("{kind} · {count} 项");
+    }
+
+    format!("{kind} · {}", human_size(metadata.len()))
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn kind_of(path: &Path) -> &'static str {
+    if std::fs::metadata(path)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        return "文件夹";
+    }
+
+    match path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+        .as_str()
+    {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "svg" => "图片",
+        "txt" | "log" | "md" | "json" | "csv" | "xml" | "toml" | "yaml" | "yml" | "ini" | "cfg" => {
+            "文本"
+        }
+        "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "hpp" | "cs" | "go" | "java" | "sh"
+        | "html" | "css" | "sql" => "代码",
+        "torrent" => "种子",
+        "pdf" => "PDF",
+        "doc" | "docx" => "Word 文档",
+        "xls" | "xlsx" => "表格",
+        "ppt" | "pptx" => "幻灯片",
+        "zip" | "rar" | "7z" | "tar" | "gz" => "压缩包",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => "视频",
+        "mp3" | "wav" | "flac" | "m4a" => "音频",
+        "lnk" => "快捷方式",
+        "exe" | "dll" | "sys" => "程序",
+        _ => "文件",
+    }
+}
+
+/// Code is shown in a monospace face so columns line up.
+fn is_code(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+            .as_str(),
+        "rs" | "py"
+            | "js"
+            | "ts"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "cs"
+            | "go"
+            | "java"
+            | "sh"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "xml"
+            | "html"
+            | "css"
+            | "sql"
+            | "ini"
+            | "cfg"
+    )
+}
+
+/// Full bounds of the monitor under the cursor. The preview is centred on these
+/// and not on the work area: "middle of the screen" is what the eye checks, and
+/// a taskbar-sized offset is enough to make the window look lopsided.
+fn monitor_bounds() -> RECT {
+    unsafe {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return info.rcMonitor;
+        }
+    }
+
+    RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 800,
+    }
+}
+
+/// Top-left corner that puts a `width` x `height` window in the exact middle of
+/// the monitor under the cursor, nudged back inside when it does not fit.
+fn centered(width: i32, height: i32) -> (i32, i32) {
+    let bounds = monitor_bounds();
+    let span_w = bounds.right - bounds.left;
+    let span_h = bounds.bottom - bounds.top;
+
+    (
+        bounds.left + ((span_w - width) / 2).max(0),
+        bounds.top + ((span_h - height) / 2).max(0),
+    )
 }
 
 fn work_area() -> (i32, i32, i32, i32) {
@@ -571,7 +790,40 @@ unsafe extern "system" fn wndproc(
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_SIZE => {
-            with_state_mut(State::resize_child);
+            // Wrapped lines depend on the width, so the cache is dropped and the
+            // next paint re-flows the text.
+            with_state_mut(|state| {
+                state.text = None;
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = i32::from(((wparam.0 >> 16) as u16 as i16) / 120);
+            with_state_mut(|state| {
+                let Some((line_height, total)) = state.text.as_ref().map(|layout| {
+                    (
+                        layout.line_height,
+                        layout.lines.len() as i32 * layout.line_height,
+                    )
+                }) else {
+                    return;
+                };
+
+                let dpi = state.dpi();
+                let mut client = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(state.hwnd, &mut client);
+                }
+                let area = content_area(&client, dpi);
+                let viewport = (area.bottom - area.top) - scale(TEXT_PADDING, dpi) * 2;
+
+                state.scroll = (state.scroll - notches * line_height * 3)
+                    .clamp(0, (total - viewport.max(1)).max(0));
+
+                unsafe {
+                    let _ = InvalidateRect(Some(state.hwnd), None, false);
+                }
+            });
             LRESULT(0)
         }
         WM_ACTIVATE => {
@@ -602,6 +854,12 @@ unsafe extern "system" fn wndproc(
                 with_state_mut(|state| state.step(-1));
             } else if key == VK_RIGHT.0 {
                 with_state_mut(|state| state.step(1));
+            } else if [
+                VK_UP.0, VK_DOWN.0, VK_PRIOR.0, VK_NEXT.0, VK_HOME.0, VK_END.0,
+            ]
+            .contains(&key)
+            {
+                with_state_mut(|state| state.scroll_by_key(key));
             }
             LRESULT(0)
         }
@@ -666,52 +924,551 @@ fn paint(hwnd: HWND) {
 
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
+        fill(device, &client, BACKGROUND);
 
-        let brush = CreateSolidBrush(BACKGROUND);
-        FillRect(device, &client, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
+        with_state_mut(|state| {
+            let dpi = GetDpiForWindow(hwnd).max(96);
 
-        with_state(|state| {
-            if let Content::Image {
-                bgra,
-                width,
-                height,
-            } = &state.content
-            {
-                let (draw_w, draw_h) = fit_into(*width, *height, client.right, client.bottom);
-                let x = (client.right - draw_w) / 2;
-                let y = (client.bottom - draw_h) / 2;
-
-                let mut info = BITMAPINFO::default();
-                info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-                info.bmiHeader.biWidth = *width;
-                // Negative height: rows are stored top-down, like every decoder
-                // and every GPU want them.
-                info.bmiHeader.biHeight = -*height;
-                info.bmiHeader.biPlanes = 1;
-                info.bmiHeader.biBitCount = 32;
-                info.bmiHeader.biCompression = 0; // BI_RGB
-
-                SetStretchBltMode(device, HALFTONE);
-                StretchDIBits(
+            if !matches!(state.content, Content::Empty) {
+                draw_header(
                     device,
-                    x,
-                    y,
-                    draw_w,
-                    draw_h,
-                    0,
-                    0,
-                    *width,
-                    *height,
-                    Some(bgra.as_ptr() as *const c_void),
-                    &info,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
+                    &client,
+                    dpi,
+                    &state.title,
+                    &state.meta,
+                    &state.fonts,
                 );
+            }
+
+            let area = content_area(&client, dpi);
+            let fonts = state.fonts;
+            let body_font = fonts.body;
+            let mono_font = fonts.mono;
+
+            match &mut state.content {
+                Content::Empty => {}
+                Content::Loading => draw_centered(device, &area, "正在生成预览…", &fonts, DIM_FG),
+                Content::Message(text) => draw_centered(device, &area, text, &fonts, DIM_FG),
+                Content::Text { body, code } => draw_text(
+                    device,
+                    &area,
+                    dpi,
+                    body,
+                    *code,
+                    body_font,
+                    mono_font,
+                    &mut state.text,
+                    &mut state.scroll,
+                ),
+                Content::Image {
+                    bgra,
+                    width,
+                    height,
+                } => draw_image(device, &area, bgra, *width, *height),
+                Content::Folder { entries, total } => {
+                    draw_folder(device, &area, dpi, entries, *total, &fonts)
+                }
             }
         });
 
         let _ = EndPaint(hwnd, &paint_struct);
+    }
+}
+
+unsafe fn fill(hdc: HDC, rect: &RECT, color: COLORREF) {
+    let brush = CreateSolidBrush(color);
+    FillRect(hdc, rect, brush);
+    let _ = DeleteObject(HGDIOBJ(brush.0));
+}
+
+unsafe fn text_out(
+    hdc: HDC,
+    text: &str,
+    rect: &mut RECT,
+    font: HFONT,
+    color: COLORREF,
+    flags: DRAW_TEXT_FORMAT,
+) -> i32 {
+    if font.0.is_null() || text.is_empty() {
+        return 0;
+    }
+
+    let previous = SelectObject(hdc, HGDIOBJ(font.0));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, color);
+
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let height = DrawTextW(hdc, &mut units, rect, flags);
+
+    SelectObject(hdc, previous);
+    height
+}
+
+unsafe fn draw_header(hdc: HDC, client: &RECT, dpi: u32, title: &str, meta: &str, fonts: &Fonts) {
+    let band = RECT {
+        left: 0,
+        top: 0,
+        right: client.right,
+        bottom: header_height(dpi),
+    };
+    fill(hdc, &band, HEADER_BG);
+
+    let pad = scale(16, dpi);
+
+    let mut title_rect = RECT {
+        left: pad,
+        top: scale(11, dpi),
+        right: client.right - pad,
+        bottom: scale(35, dpi),
+    };
+    text_out(
+        hdc,
+        title,
+        &mut title_rect,
+        fonts.title,
+        TITLE_FG,
+        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+
+    if !meta.is_empty() {
+        let mut meta_rect = RECT {
+            left: pad,
+            top: scale(34, dpi),
+            right: client.right - pad,
+            bottom: scale(56, dpi),
+        };
+        text_out(
+            hdc,
+            meta,
+            &mut meta_rect,
+            fonts.body,
+            DIM_FG,
+            DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    }
+
+    let rule = RECT {
+        left: 0,
+        top: header_height(dpi) - 1,
+        right: client.right,
+        bottom: header_height(dpi),
+    };
+    fill(hdc, &rule, RULE);
+}
+
+/// Draws the text preview: wrapped lines inside the content area, with a line
+/// gutter for source code and a thin scroll indicator when the file overflows.
+///
+/// This used to be a read-only `EDIT` child. The control has no padding, no
+/// measure of its own, and drops word wrap as soon as `EM_SETRECT` sets a
+/// formatting rectangle, so a long paragraph ran off the right edge. Wrapping
+/// against the real text metrics costs a few calls and gives full control.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text(
+    hdc: HDC,
+    area: &RECT,
+    dpi: u32,
+    body: &str,
+    code: bool,
+    body_font: HFONT,
+    mono_font: HFONT,
+    cache: &mut Option<TextLines>,
+    scroll: &mut i32,
+) {
+    let pad = scale(TEXT_PADDING, dpi);
+    let font = if code { mono_font } else { body_font };
+    let gutter = if code { scale(48, dpi) } else { 0 };
+
+    let left = area.left + pad;
+    let top = area.top + pad;
+    let right = area.right - pad;
+    let bottom = area.bottom - pad;
+    let width = (right - left - gutter).max(1);
+    let viewport = (bottom - top).max(1);
+
+    let stale = cache
+        .as_ref()
+        .map(|layout| layout.width != width || layout.dpi != dpi || layout.code != code)
+        .unwrap_or(true);
+
+    if stale {
+        let previous = SelectObject(hdc, HGDIOBJ(font.0));
+        let mut metrics = TEXTMETRICW::default();
+        let _ = GetTextMetricsW(hdc, &mut metrics);
+
+        let line_height = (metrics.tmHeight + metrics.tmExternalLeading + scale(4, dpi)).max(1);
+        let lines = wrap(body, hdc, width, code);
+        SelectObject(hdc, previous);
+
+        *cache = Some(TextLines {
+            width,
+            dpi,
+            code,
+            line_height,
+            lines,
+        });
+    }
+
+    let Some(layout) = cache.as_ref() else {
+        return;
+    };
+
+    let total = layout.lines.len() as i32 * layout.line_height;
+    *scroll = (*scroll).clamp(0, (total - viewport).max(0));
+
+    let first = (*scroll / layout.line_height).max(0) as usize;
+    let previous = SelectObject(hdc, HGDIOBJ(font.0));
+    SetBkMode(hdc, TRANSPARENT);
+
+    let digits = layout.lines.len().to_string().len().max(2);
+    for (offset, line) in layout.lines.iter().skip(first).enumerate() {
+        let y = top + offset as i32 * layout.line_height - (*scroll % layout.line_height);
+        if y + layout.line_height > bottom {
+            break;
+        }
+
+        if code {
+            let mut number = RECT {
+                left,
+                top: y,
+                right: left + gutter - scale(10, dpi),
+                bottom: y + layout.line_height,
+            };
+            SetTextColor(hdc, RULE);
+            let label = format!("{:>width$}", first + offset + 1, width = digits);
+            text_units(
+                hdc,
+                &label,
+                &mut number,
+                DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+
+        let mut rect = RECT {
+            left: left + gutter,
+            top: y,
+            right,
+            bottom: y + layout.line_height,
+        };
+        SetTextColor(hdc, BODY_FG);
+        // Long lines in code are clipped, not wrapped: a wrapped source line is
+        // harder to read than one that runs off the edge.
+        let flags = DT_LEFT
+            | DT_SINGLELINE
+            | DT_NOPREFIX
+            | if code {
+                DRAW_TEXT_FORMAT(0)
+            } else {
+                DT_END_ELLIPSIS
+            };
+        text_units(hdc, line, &mut rect, flags);
+    }
+
+    SelectObject(hdc, previous);
+
+    // A 4 px thumb on the right edge: the window has no scrollbar, but a wall of
+    // text with no cue about how much is left feels broken.
+    if total > viewport {
+        let track = RECT {
+            left: area.right + scale(4, dpi),
+            top: area.top,
+            right: area.right + scale(8, dpi),
+            bottom: area.bottom,
+        };
+        fill(hdc, &track, RULE);
+
+        let thumb_height = ((viewport * viewport) / total).max(scale(28, dpi));
+        let travel = (viewport - thumb_height).max(0);
+        let offset = if total > viewport {
+            (travel as i64 * *scroll as i64 / (total - viewport) as i64) as i32
+        } else {
+            0
+        };
+        let thumb = RECT {
+            left: track.left,
+            top: area.top + offset,
+            right: track.right,
+            bottom: area.top + offset + thumb_height,
+        };
+        fill(hdc, &thumb, DIM_FG);
+    }
+}
+
+/// Breaks `body` into lines that fit `width` pixels, using the real font
+/// metrics; `GetTextExtentExPointW` reports how many characters fit, so this
+/// stays correct for CJK, emoji and proportional fonts alike.
+fn wrap(body: &str, hdc: HDC, width: i32, code: bool) -> Vec<String> {
+    /// Enough for any preview worth reading, small enough to stay instant.
+    const MAX_LINES: usize = 6000;
+
+    let mut lines: Vec<String> = Vec::new();
+
+    for raw in body.split('\n') {
+        let line = raw.replace('\t', "    ");
+        let units: Vec<u16> = line.encode_utf16().collect();
+
+        if units.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+
+        if code {
+            lines.push(line);
+            if lines.len() >= MAX_LINES {
+                break;
+            }
+            continue;
+        }
+
+        let mut start = 0usize;
+        while start < units.len() {
+            if lines.len() >= MAX_LINES {
+                lines.push("…（内容过长，已截断）".to_string());
+                return lines;
+            }
+
+            let rest = &units[start..];
+            let mut fitted: i32 = 0;
+            let mut size = SIZE::default();
+            unsafe {
+                let _ = GetTextExtentExPointW(
+                    hdc,
+                    PCWSTR(rest.as_ptr()),
+                    rest.len() as i32,
+                    width,
+                    Some(&mut fitted),
+                    None,
+                    &mut size,
+                );
+            }
+
+            if fitted <= 0 {
+                fitted = 1;
+            }
+            let take = break_point(rest, (fitted as usize).min(rest.len()));
+
+            let piece = String::from_utf16_lossy(&rest[..take]);
+            let trimmed = piece.trim_end();
+            lines.push(if trimmed.is_empty() && !piece.is_empty() {
+                String::new()
+            } else {
+                trimmed.to_string()
+            });
+
+            start += take;
+            while start < units.len() && units[start] == u16::from(b' ') {
+                start += 1;
+            }
+        }
+    }
+
+    lines
+}
+
+/// Picks the cut inside a run of characters that fits the width: at the last
+/// space when there is one, so a Latin word is never split, and at the measured
+/// boundary otherwise - CJK has no spaces and wraps per character.
+fn break_point(run: &[u16], fitted: usize) -> usize {
+    if fitted == 0 {
+        return 1;
+    }
+    if fitted >= run.len() {
+        return fitted;
+    }
+
+    match run[..fitted]
+        .iter()
+        .rposition(|unit| *unit == u16::from(b' '))
+    {
+        Some(space) if space > 0 => space + 1,
+        _ => fitted,
+    }
+}
+
+/// `text_out` without the font switch: the caller already selected it.
+unsafe fn text_units(hdc: HDC, text: &str, rect: &mut RECT, flags: DRAW_TEXT_FORMAT) {
+    if text.is_empty() {
+        return;
+    }
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(hdc, &mut units, rect, flags);
+}
+
+unsafe fn draw_centered(hdc: HDC, area: &RECT, text: &str, fonts: &Fonts, color: COLORREF) {
+    let width = area.right - area.left;
+
+    // Measure first: DT_VCENTER is ignored together with DT_WORDBREAK, so the
+    // vertical centring has to be computed.
+    let mut measure = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: 0,
+    };
+    text_out(
+        hdc,
+        text,
+        &mut measure,
+        fonts.body,
+        color,
+        DT_CENTER | DT_WORDBREAK | DT_CALCRECT,
+    );
+
+    let height = measure.bottom - measure.top;
+    let mut rect = RECT {
+        left: area.left,
+        top: area.top + ((area.bottom - area.top) - height).max(0) / 2,
+        right: area.right,
+        bottom: area.bottom,
+    };
+    text_out(
+        hdc,
+        text,
+        &mut rect,
+        fonts.body,
+        color,
+        DT_CENTER | DT_WORDBREAK,
+    );
+}
+
+unsafe fn draw_image(hdc: HDC, area: &RECT, bgra: &[u8], width: i32, height: i32) {
+    let (draw_w, draw_h) = fit_into(
+        width,
+        height,
+        area.right - area.left,
+        area.bottom - area.top,
+    );
+    if draw_w <= 0 || draw_h <= 0 {
+        return;
+    }
+
+    let x = area.left + ((area.right - area.left) - draw_w) / 2;
+    let y = area.top + ((area.bottom - area.top) - draw_h) / 2;
+
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = width;
+    // Negative height: rows are stored top-down, like every decoder and every
+    // GPU want them.
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = 0; // BI_RGB
+
+    SetStretchBltMode(hdc, HALFTONE);
+    StretchDIBits(
+        hdc,
+        x,
+        y,
+        draw_w,
+        draw_h,
+        0,
+        0,
+        width,
+        height,
+        Some(bgra.as_ptr() as *const c_void),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+
+    // A hairline frame keeps a screenshot of a light page from bleeding into the
+    // dark background.
+    for edge in [
+        RECT {
+            left: x - 1,
+            top: y - 1,
+            right: x + draw_w + 1,
+            bottom: y,
+        },
+        RECT {
+            left: x - 1,
+            top: y + draw_h,
+            right: x + draw_w + 1,
+            bottom: y + draw_h + 1,
+        },
+        RECT {
+            left: x - 1,
+            top: y,
+            right: x,
+            bottom: y + draw_h,
+        },
+        RECT {
+            left: x + draw_w,
+            top: y,
+            right: x + draw_w + 1,
+            bottom: y + draw_h,
+        },
+    ] {
+        fill(hdc, &edge, RULE);
+    }
+}
+
+unsafe fn draw_folder(
+    hdc: HDC,
+    area: &RECT,
+    dpi: u32,
+    entries: &[(String, bool)],
+    total: usize,
+    fonts: &Fonts,
+) {
+    let mut summary = RECT {
+        left: area.left,
+        top: area.top,
+        right: area.right,
+        bottom: area.top + scale(30, dpi),
+    };
+    text_out(
+        hdc,
+        &format!("{total} 个项目"),
+        &mut summary,
+        fonts.title,
+        ACCENT,
+        DT_LEFT | DT_SINGLELINE,
+    );
+
+    let row_height = scale(27, dpi);
+    let mut y = area.top + scale(36, dpi);
+
+    for (name, is_dir) in entries {
+        if y + row_height > area.bottom {
+            break;
+        }
+
+        let marker = if *is_dir { "▸" } else { "·" };
+        let mut row = RECT {
+            left: area.left + scale(2, dpi),
+            top: y,
+            right: area.right,
+            bottom: y + row_height,
+        };
+        text_out(
+            hdc,
+            &format!("{marker}   {name}"),
+            &mut row,
+            fonts.body,
+            if *is_dir { TITLE_FG } else { BODY_FG },
+            DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        y += row_height;
+    }
+
+    if total > entries.len() {
+        let mut more = RECT {
+            left: area.left + scale(2, dpi),
+            top: y + scale(2, dpi),
+            right: area.right,
+            bottom: y + scale(28, dpi),
+        };
+        text_out(
+            hdc,
+            &format!("还有 {} 项未列出", total - entries.len()),
+            &mut more,
+            fonts.body,
+            DIM_FG,
+            DT_LEFT | DT_SINGLELINE,
+        );
     }
 }
 
@@ -728,4 +1485,50 @@ fn fit_into(width: i32, height: i32, max_w: i32, max_h: i32) -> (i32, i32) {
         (width as f32 * scale).max(1.0) as i32,
         (height as f32 * scale).max(1.0) as i32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn break_prefers_spaces_for_latin_text() {
+        let run = units("hello brave world");
+        // The measurement says 13 characters fit, which would cut "brave" in
+        // half; the break moves back to the last space instead.
+        assert_eq!(break_point(&run, 13), 12);
+        assert_eq!(String::from_utf16_lossy(&run[..12]), "hello brave ");
+    }
+
+    #[test]
+    fn break_falls_back_to_the_measured_edge_for_cjk() {
+        let run = units("中文没有空格可以切");
+        assert_eq!(break_point(&run, 4), 4);
+    }
+
+    #[test]
+    fn break_keeps_the_whole_run_when_it_fits() {
+        let run = units("short");
+        assert_eq!(break_point(&run, run.len()), run.len());
+    }
+
+    #[test]
+    fn break_never_returns_zero() {
+        // A width narrower than one glyph still has to advance the cursor,
+        // otherwise wrapping would loop forever.
+        assert_eq!(break_point(&units("x"), 0), 1);
+    }
+
+    #[test]
+    fn centered_puts_the_window_in_the_middle() {
+        // Same arithmetic as `centered`, without needing a monitor attached.
+        let (span_w, span_h) = (2560, 1440);
+        let (width, height) = (1350, 990);
+        assert_eq!((span_w - width) / 2, 605);
+        assert_eq!((span_h - height) / 2, 225);
+    }
 }

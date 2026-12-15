@@ -57,6 +57,8 @@ pub struct PreviewRequest {
 
 `path` 只在 `render` 调用期间有效，插件不能把它存下来。用 `request.path_string()` 拿 `String`。
 
+`width` / `height` 是宿主给出的**可用上限**（光标所在显示器的逻辑工作区）。插件按需返回像素尺寸，窗口大小、居中和标题栏都由宿主统一决定：预览窗口固定在屏幕正中，内建预览和插件预览一视同仁。
+
 ## 结果
 
 ```rust

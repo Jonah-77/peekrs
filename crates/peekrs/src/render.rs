@@ -17,9 +17,18 @@ pub enum Rendered {
     },
     /// Plain text; the window puts it in a read-only edit control.
     Text(String),
+    /// A folder listing: the window lays it out as a card, not as text.
+    Folder {
+        /// Up to `MAX_FOLDER_ENTRIES` names, with a flag for directories.
+        entries: Vec<(String, bool)>,
+        total: usize,
+    },
     /// A short explanation instead of a preview.
     Message(String),
 }
+
+/// How many names a folder card shows before folding the rest into a count.
+const MAX_FOLDER_ENTRIES: usize = 40;
 
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 80 * 1024 * 1024;
@@ -43,7 +52,7 @@ fn try_folder(path: &Path) -> Option<Rendered> {
         return None;
     }
 
-    let mut entries: Vec<_> = std::fs::read_dir(path)
+    let mut all: Vec<(String, bool)> = std::fs::read_dir(path)
         .ok()?
         .flatten()
         .map(|entry| {
@@ -52,24 +61,15 @@ fn try_folder(path: &Path) -> Option<Rendered> {
         })
         .collect();
 
-    entries.sort_by_key(|(name, is_dir)| (!*is_dir, name.to_lowercase()));
+    all.sort_by_key(|(name, is_dir)| (!*is_dir, name.to_lowercase()));
 
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+    let total = all.len();
+    all.truncate(MAX_FOLDER_ENTRIES);
 
-    let mut body = format!("📁 {name}\n{} 个项目\n\n", entries.len());
-    for (entry, is_dir) in entries.iter().take(40).cloned() {
-        body.push_str(if is_dir { "  📁 " } else { "  · " });
-        body.push_str(&entry);
-        body.push('\n');
-    }
-    if entries.len() > 40 {
-        body.push_str(&format!("\n…另外 {} 项未列出", entries.len() - 40));
-    }
-
-    Some(Rendered::Text(body))
+    Some(Rendered::Folder {
+        entries: all,
+        total,
+    })
 }
 
 fn try_image(path: &Path) -> Option<Rendered> {
