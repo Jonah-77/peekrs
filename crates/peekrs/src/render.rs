@@ -23,6 +23,16 @@ pub enum Rendered {
         entries: Vec<(String, bool)>,
         total: usize,
     },
+    /// Rendered PDF page; the window treats it like a picture that can turn
+    /// pages with PageUp/PageDown.
+    Pdf {
+        bgra: Vec<u8>,
+        width: i32,
+        height: i32,
+        /// Zero based index of the page that was rendered.
+        page: usize,
+        pages: usize,
+    },
     /// A short explanation instead of a preview.
     Message(String),
 }
@@ -33,9 +43,13 @@ const MAX_FOLDER_ENTRIES: usize = 40;
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 80 * 1024 * 1024;
 
-/// Tries folders, then pictures, then text; `None` means "nothing to show".
+/// Tries folders, then PDFs, then pictures, then text; `None` means "nothing to
+/// show".
 pub fn builtin(path: &Path) -> Option<Rendered> {
     if let Some(rendered) = try_folder(path) {
+        return Some(rendered);
+    }
+    if let Some(rendered) = crate::pdf::preview(path, 0) {
         return Some(rendered);
     }
     if let Some(rendered) = try_image(path) {

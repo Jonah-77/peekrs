@@ -13,7 +13,8 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
@@ -34,6 +35,7 @@ pub const ID_UPDATE: usize = 1004;
 pub const ID_THEME_SYSTEM: usize = 1005;
 pub const ID_THEME_DARK: usize = 1006;
 pub const ID_THEME_LIGHT: usize = 1007;
+pub const ID_SETTINGS: usize = 1008;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "peekrs";
@@ -60,7 +62,7 @@ pub fn add(window: HWND, icon: HICON) {
         ..Default::default()
     };
 
-    let tip = format!("peekrs {} · 空格预览", env!("CARGO_PKG_VERSION"));
+    let tip = tip_text();
     for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
         *slot = unit;
     }
@@ -99,6 +101,33 @@ pub fn remove(window: HWND) {
     }
 }
 
+/// Hover text: the version and whatever key opens the preview right now.
+fn tip_text() -> String {
+    format!(
+        "peekrs {} · {}预览",
+        env!("CARGO_PKG_VERSION"),
+        crate::config::current().trigger.short()
+    )
+}
+
+/// Refreshes the tooltip after the trigger key changed in the settings.
+pub fn update_tip(window: HWND) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    let tip = tip_text();
+    for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *slot = unit;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
 /// Trays send *every* mouse event through the callback message, plain hovering
 /// included; only the button-up events and the keyboard menu key open the menu.
 pub fn handle_message(window: HWND, lparam: LPARAM) {
@@ -126,6 +155,7 @@ fn show_menu(window: HWND) {
 
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, PCWSTR(about_label.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("检查更新…"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("设置…"));
 
         // Theme picker: radio items rather than a checkbox, because the three
         // choices are mutually exclusive.

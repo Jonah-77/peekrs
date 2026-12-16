@@ -48,7 +48,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_UP,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
@@ -56,7 +56,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
     HWND_TOP, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE,
     WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::host::Host;
@@ -259,6 +260,9 @@ struct State {
     /// Text selection, when the current preview is text and the user dragged
     /// one out. Persists across scrolls; dropped on the next preview.
     selection: Option<Selection>,
+    /// When the current image is a rendered PDF page: which page (zero based)
+    /// and how many the document has.
+    pdf: Option<(usize, usize)>,
     /// Last left click: when, where, and how many in a row - double and triple
     /// clicks are counted here because the window class does not ask Windows
     /// for `WM_LBUTTONDBLCLK`.
@@ -288,6 +292,7 @@ impl Default for State {
             pan: (0, 0),
             dragging: None,
             selection: None,
+            pdf: None,
             last_click: None,
             title: String::new(),
             meta: String::new(),
@@ -464,6 +469,7 @@ impl State {
         self.pan = (0, 0);
         self.dragging = None;
         self.selection = None;
+        self.pdf = None;
         self.path = Some(path.clone());
         self.present();
 
@@ -516,6 +522,7 @@ impl State {
         self.hover = None;
         self.scroll = 0;
         self.selection = None;
+        self.pdf = None;
 
         self.content = match rendered {
             Rendered::Image {
@@ -527,6 +534,20 @@ impl State {
                 width,
                 height,
             },
+            Rendered::Pdf {
+                bgra,
+                width,
+                height,
+                page,
+                pages,
+            } => {
+                self.pdf = Some((page, pages));
+                Content::Image {
+                    bgra,
+                    width,
+                    height,
+                }
+            }
             Rendered::Text(body) => Content::Text { body, style },
             Rendered::Folder { entries, total } => Content::Folder { entries, total },
             Rendered::Message(message) => Content::Message(message),
@@ -571,6 +592,7 @@ impl State {
         self.pan = (0, 0);
         self.dragging = None;
         self.selection = None;
+        self.pdf = None;
         self.last_click = None;
         self.scroll = 0;
         self.path = None;
@@ -643,19 +665,76 @@ impl State {
 
     /// Wheel zoom: starting from whatever is on screen, each notch is a quarter
     /// step, clamped so the image cannot be shrunk into a dot or blown up past
-    /// 8x its own pixels.
+    /// the cap chosen in the settings (8x by default).
     fn zoom_by(&mut self, notches: i32) {
         if !matches!(self.content, Content::Image { .. }) || notches == 0 {
             return;
         }
 
+        let ceiling = crate::config::max_zoom() as f32 / 100.0;
         let current = match self.zoom {
             Some(zoom) => zoom,
             None => self.fit_scale(),
         };
-        let next = (current * (1.0 + 0.25 * notches as f32)).clamp(0.05, 8.0);
+        let next = (current * (1.0 + 0.25 * notches as f32)).clamp(0.05, ceiling.max(0.05));
         self.zoom = Some(next);
         self.meta = self.image_meta();
+    }
+
+    /// Turns a rendered PDF to another page. The old page stays on screen while
+    /// the worker renders the new one, so the window does not blink or resize.
+    fn goto_pdf_page(&mut self, delta: i32) {
+        let Some((page, pages)) = self.pdf else {
+            return;
+        };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+
+        let target = page as i32 + delta;
+        if target < 0 || target as usize >= pages {
+            return;
+        }
+        let target = target as usize;
+
+        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        let generation = self.generation;
+        let window = self.hwnd.0 as isize;
+
+        std::thread::spawn(move || {
+            let rendered = match crate::pdf::render_page(&path, target) {
+                Ok(page) => {
+                    crate::log::write(&format!(
+                        "PDF 翻页：第 {} 页 {}x{} {} 字节",
+                        page.page + 1,
+                        page.width,
+                        page.height,
+                        page.bgra.len()
+                    ));
+                    Rendered::Pdf {
+                        bgra: page.bgra,
+                        width: page.width,
+                        height: page.height,
+                        page: page.page,
+                        pages: page.pages,
+                    }
+                }
+                Err(message) => {
+                    crate::log::write(&format!("PDF 翻页失败：{message}"));
+                    Rendered::Message(message)
+                }
+            };
+            *PENDING.lock().unwrap_or_else(|error| error.into_inner()) =
+                Some((generation, rendered, false));
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(window as *mut c_void)),
+                    MSG_RENDERED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
     }
 
     /// `1` shows the picture at 100%, `0` fits it to the window again.
@@ -690,11 +769,14 @@ impl State {
     }
 
     fn image_meta(&self) -> String {
-        let base = self
+        let mut base = self
             .path
             .as_deref()
             .map(describe)
             .unwrap_or_else(|| "图片".to_string());
+        if let Some((page, pages)) = self.pdf {
+            base = format!("{base} · 第 {}/{} 页", page + 1, pages);
+        }
         match self.zoom {
             None => format!("{base} · 适应窗口"),
             Some(zoom) => format!("{base} · {}%", (zoom * 100.0).round() as i32),
@@ -1176,7 +1258,7 @@ fn monitor_bounds() -> RECT {
 
 /// Top-left corner that puts a `width` x `height` window in the exact middle of
 /// the monitor under the cursor, nudged back inside when it does not fit.
-fn centered(width: i32, height: i32) -> (i32, i32) {
+pub(crate) fn centered(width: i32, height: i32) -> (i32, i32) {
     let bounds = monitor_bounds();
     let span_w = bounds.right - bounds.left;
     let span_h = bounds.bottom - bounds.top;
@@ -1221,6 +1303,11 @@ unsafe extern "system" fn wndproc(
     match message {
         WM_PAINT => {
             paint(hwnd);
+            LRESULT(0)
+        }
+        WM_PRINTCLIENT => {
+            // `PrintWindow`: paint into the DC the caller lent us.
+            draw_client(hwnd, HDC(wparam.0 as *mut c_void));
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -1471,21 +1558,36 @@ unsafe extern "system" fn wndproc(
         }
         WM_KEYDOWN => {
             let key = wparam.0 as u16;
-            if key == VK_ESCAPE.0 || key == VK_SPACE.0 {
+            if key == VK_ESCAPE.0 || key == crate::config::trigger_vk() {
                 hide();
             } else if key == VK_LEFT.0 {
-                with_state_mut(|state| state.step(-1));
+                if crate::config::arrow_nav() {
+                    with_state_mut(|state| state.step(-1));
+                }
             } else if key == VK_RIGHT.0 {
-                with_state_mut(|state| state.step(1));
+                if crate::config::arrow_nav() {
+                    with_state_mut(|state| state.step(1));
+                }
             } else if key == VK_BACK.0 {
                 // Backspace climbs out of a folder card the same way a click on
                 // the ".." row does.
                 with_state_mut(State::up);
-            } else if [
-                VK_UP.0, VK_DOWN.0, VK_PRIOR.0, VK_NEXT.0, VK_HOME.0, VK_END.0,
-            ]
-            .contains(&key)
-            {
+            } else if key == VK_PRIOR.0 || key == VK_NEXT.0 {
+                // In a PDF the page keys turn pages; in text they scroll.
+                let delta = if key == VK_PRIOR.0 { -1 } else { 1 };
+                let paged = with_state_mut(|state| {
+                    if state.pdf.is_some() {
+                        state.goto_pdf_page(delta);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+                if !paged {
+                    with_state_mut(|state| state.scroll_by_key(key));
+                }
+            } else if [VK_UP.0, VK_DOWN.0, VK_HOME.0, VK_END.0].contains(&key) {
                 with_state_mut(|state| state.scroll_by_key(key));
             } else if key == VK_C.0 || key == VK_A.0 {
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
@@ -1526,8 +1628,10 @@ unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         MSG_NAV => {
-            let delta = wparam.0 as isize as i32;
-            with_state_mut(|state| state.step(delta));
+            if crate::config::arrow_nav() {
+                let delta = wparam.0 as isize as i32;
+                with_state_mut(|state| state.step(delta));
+            }
             LRESULT(0)
         }
         MSG_RENDERED => {
@@ -1550,6 +1654,7 @@ unsafe extern "system" fn wndproc(
                     }
                 }
                 crate::tray::ID_ABOUT => crate::update::about(),
+                crate::tray::ID_SETTINGS => crate::settings::open(),
                 crate::tray::ID_UPDATE => {
                     // Network work never touches the message loop.
                     std::thread::spawn(crate::update::check_for_update);
@@ -1565,6 +1670,7 @@ unsafe extern "system" fn wndproc(
                     if crate::config::set_theme(theme) {
                         repaint_now(hwnd);
                     }
+                    crate::settings::refresh();
                 }
                 _ => {}
             }
@@ -1588,6 +1694,16 @@ unsafe extern "system" fn wndproc(
     }
 }
 
+/// Repaints the preview at once if it is on screen: the settings window calls
+/// this after a theme change so a preview behind it does not keep the old
+/// colours until the next message.
+pub fn refresh() {
+    let hwnd = hwnd();
+    if !hwnd.0.is_null() && is_visible() {
+        repaint_now(hwnd);
+    }
+}
+
 /// Repaints at once instead of waiting for the next paint message: a theme
 /// change that lands a frame late looks like a glitch.
 fn repaint_now(hwnd: HWND) {
@@ -1605,7 +1721,17 @@ fn paint(hwnd: HWND) {
     unsafe {
         let mut paint_struct = PAINTSTRUCT::default();
         let device = BeginPaint(hwnd, &mut paint_struct);
+        draw_client(hwnd, device);
+        let _ = EndPaint(hwnd, &paint_struct);
+    }
+}
 
+/// Draws the whole client area into `device`. `WM_PAINT` is one caller; the
+/// other is `WM_PRINTCLIENT`, which is what `PrintWindow` sends - answering it
+/// lets window thumbnails and screenshot tools see the content even while the
+/// window is covered.
+fn draw_client(hwnd: HWND, device: HDC) {
+    unsafe {
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         fill(device, &client, theme::current().background);
@@ -1696,8 +1822,6 @@ fn paint(hwnd: HWND) {
                 }
             }
         });
-
-        let _ = EndPaint(hwnd, &paint_struct);
     }
 }
 

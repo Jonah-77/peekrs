@@ -9,8 +9,10 @@
 //! * [`selection`] - reads the selected item out of the shell;
 //! * [`host`] - loads plugins and dispatches previews to them;
 //! * [`render`] - built-in picture and text rendering;
+//! * [`pdf`] - PDF pages through pdfium, loaded at run time from `pdfium.dll`;
 //! * [`markdown`] - the small Markdown reader behind `.md` previews;
 //! * [`window`] - the one borderless preview window;
+//! * [`settings`] - the settings window opened from the tray;
 //! * [`tray`] - the notification area icon, its menu and the autostart entry;
 //! * [`update`] - about box and the GitHub release check.
 
@@ -22,8 +24,10 @@ mod hook;
 mod host;
 mod log;
 mod markdown;
+mod pdf;
 mod render;
 mod selection;
+mod settings;
 mod theme;
 mod tray;
 mod update;

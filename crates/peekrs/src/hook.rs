@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT,
-    VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -47,12 +46,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if !injected && !modifier_held() {
                 let key = info.vkCode as u16;
                 let window = crate::window::hwnd();
+                let trigger = crate::config::trigger_vk();
 
                 if crate::window::is_visible() {
-                    // While a preview is up, space and escape close it - even if
-                    // the window never managed to take the foreground - and the
-                    // arrows walk through the folder.
-                    if key == VK_ESCAPE.0 || key == VK_SPACE.0 {
+                    // While a preview is up, the trigger key and escape close it -
+                    // even if the window never managed to take the foreground -
+                    // and the arrows walk through the folder unless the user
+                    // switched that off in the settings.
+                    if key == VK_ESCAPE.0 || key == trigger {
                         let _ = PostMessageW(
                             Some(window),
                             crate::window::MSG_CLOSE,
@@ -62,7 +63,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         return LRESULT(1);
                     }
 
-                    if key == VK_LEFT.0 || key == VK_RIGHT.0 {
+                    if crate::config::arrow_nav() && (key == VK_LEFT.0 || key == VK_RIGHT.0) {
                         let delta: isize = if key == VK_LEFT.0 { -1 } else { 1 };
                         let _ = PostMessageW(
                             Some(window),
@@ -72,7 +73,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         );
                         return LRESULT(1);
                     }
-                } else if key == VK_SPACE.0 {
+                } else if key == trigger {
                     let foreground = GetForegroundWindow();
                     if is_explorer(foreground) && !is_editing(foreground) {
                         let _ = PostMessageW(
