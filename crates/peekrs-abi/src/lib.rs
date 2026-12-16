@@ -52,7 +52,10 @@ pub mod kind {
     pub const IMAGE: u32 = 1;
     /// Plain text; the host picks the font and handles scrolling.
     pub const TEXT: u32 = 2;
-    /// Reserved: a child window owned by the plugin.
+    /// A child window created by the plugin (typically under
+    /// [`PreviewRequest::parent_hwnd`]). The host shows the container while
+    /// the result is on screen and calls [`PluginVTable::release_window`] when
+    /// the preview closes or is replaced.
     pub const HWND: u32 = 3;
 }
 
@@ -85,8 +88,19 @@ pub struct PreviewRequest {
     pub dpi_scale: f32,
     /// 1 when the host is using a dark theme.
     pub dark: u32,
-    /// Padding for future fields.
-    pub reserved: [u32; 4],
+    /// `HWND` of the host's content container, or 0 when the host cannot host
+    /// a child window right now. A plugin that wants to return
+    /// [`kind::HWND`] must create its window as a child of this one: the host
+    /// owns it, keeps it sized to the content area and shows/hides it.
+    ///
+    /// The container belongs to the host's UI thread; a plugin may create a
+    /// child window under it from its own thread and must respond to
+    /// `WM_SIZE` on that child.
+    pub parent_hwnd: isize,
+    /// Client width of `parent_hwnd`, in physical pixels (0 without a parent).
+    pub content_width: i32,
+    /// Client height of `parent_hwnd`, in physical pixels.
+    pub content_height: i32,
 }
 
 impl PreviewRequest {
@@ -103,8 +117,19 @@ impl PreviewRequest {
             height,
             dpi_scale,
             dark: u32::from(dark),
-            reserved: [0; 4],
+            parent_hwnd: 0,
+            content_width: 0,
+            content_height: 0,
         }
+    }
+
+    /// Attaches the host content container and its pixel size, telling the
+    /// plugin it may return a [`kind::HWND`] result.
+    pub fn with_parent(mut self, parent_hwnd: isize, width: i32, height: i32) -> Self {
+        self.parent_hwnd = parent_hwnd;
+        self.content_width = width;
+        self.content_height = height;
+        self
     }
 
     /// The requested path as a `String`.
@@ -142,7 +167,8 @@ pub struct PreviewResult {
     pub title: *mut u16,
     /// Owned NUL terminated UTF-16 error message.
     pub error: *mut u16,
-    /// Reserved for [`kind::HWND`].
+    /// [`kind::HWND`]: the child window the plugin put into the host's
+    /// container. Everything else: 0.
     pub hwnd: isize,
     /// Padding for future fields.
     pub reserved: [u32; 4],
@@ -204,6 +230,16 @@ impl PreviewResult {
     pub fn message(body: &str) -> Self {
         PreviewResult {
             error: leak_utf16(body),
+            ..Self::default()
+        }
+    }
+
+    /// A child window the plugin created for this preview. The window must be
+    /// alive until the host calls [`PluginVTable::release_window`].
+    pub fn window(hwnd: isize) -> Self {
+        PreviewResult {
+            kind: kind::HWND,
+            hwnd,
             ..Self::default()
         }
     }
@@ -303,8 +339,18 @@ pub struct PluginVTable {
     /// Frees a result produced by `render`; almost always
     /// `Some(|_, r| peekrs_abi::free_owned(&mut *r))`.
     pub free_result: Option<unsafe extern "C" fn(*mut c_void, *mut PreviewResult)>,
+    /// Called when a [`kind::HWND`] result is no longer on screen (the preview
+    /// was closed, replaced by another file, or superseded by a newer render).
+    /// The plugin must tear down the window it returned - destroying it from
+    /// its own thread, stopping whatever renders into it.
+    ///
+    /// The call arrives on the host's UI thread, so keep it short: signal your
+    /// own thread and return. A result replaces any previous one, so at most
+    /// one window per plugin is alive at a time. May be `None` when the plugin
+    /// never returns HWND results.
+    pub release_window: Option<unsafe extern "C" fn(*mut c_void, isize)>,
     /// Padding for future entries.
-    pub reserved: [usize; 4],
+    pub reserved: [usize; 3],
 }
 
 impl Default for PluginVTable {
@@ -320,7 +366,8 @@ impl Default for PluginVTable {
             can_handle: None,
             render: None,
             free_result: None,
-            reserved: [0; 4],
+            release_window: None,
+            reserved: [0; 3],
         }
     }
 }
@@ -457,6 +504,15 @@ mod tests {
         unsafe { free_owned(&mut result) };
         assert!(result.text.is_null());
         assert!(result.title.is_null());
+    }
+
+    #[test]
+    fn window_result_keeps_handle_until_freed() {
+        let mut result = PreviewResult::window(0x1234);
+        assert_eq!(result.kind, kind::HWND);
+        assert_eq!(result.hwnd, 0x1234);
+        unsafe { free_owned(&mut result) };
+        assert_eq!(result.hwnd, 0);
     }
 
     #[test]

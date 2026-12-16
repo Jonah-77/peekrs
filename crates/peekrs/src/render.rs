@@ -36,6 +36,9 @@ pub enum Rendered {
         /// conversion result for an Office document. Turning pages reads this.
         source: PathBuf,
     },
+    /// A child window a plugin created inside the host's content container.
+    /// The window stays on screen until the preview closes or is replaced.
+    Hwnd { hwnd: isize },
     /// A short explanation instead of a preview.
     Message(String),
 }

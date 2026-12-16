@@ -4,7 +4,7 @@
 
 Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：插件生态很丰富，代价是进程一崩整套预览就没了，Office 文件还要等 Word/WPS 现场转换几十秒。peekrs 换个思路——核心用 Rust 直接操作 HWND，插件用一套带版本号的 C ABI，慢的活交给插件自己去后台做，核心永远不阻塞。
 
-> 状态：0.7.0。核心已经站稳——异步渲染、进程内不崩、托盘与自启都在；多选、图片缩放、深浅色、文本选中复制、设置界面、PDF 已在 0.6 补齐；这一版加了 Office 预览（Word / Excel / PowerPoint，经外部转换器导出 PDF 再走 pdfium）。视频还没做。
+> 状态：0.8.0。核心已经站稳——异步渲染、进程内不崩、托盘与自启都在；多选、图片缩放、深浅色、文本选中复制、设置界面、PDF 已在 0.6 补齐；0.7 加了 Office 预览（Word / Excel / PowerPoint，经外部转换器导出 PDF 再走 pdfium）；这一版把插件 ABI 扩到能承载插件自己的子窗口，并带来官方网页 / 视频插件（WebView2）。
 
 ## 现在能做什么
 
@@ -22,7 +22,8 @@ Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：
 - **PDF**：`.pdf` 走 pdfium（运行时加载 `pdfium.dll`，不编译进 exe），首页按窗口长边渲染成位图后和图片同一套缩放/平移逻辑；标题栏标出「第 N/M 页」，PageUp/PageDown 翻页，翻页时旧页留到新页就绪再替换。缺 `pdfium.dll` 时显示放置位置说明，不会崩。
 - **Office**：`.doc/.docx/.docm`、`.xls/.xlsx/.xlsm`、`.ppt/.pptx/.pptm` 交给外部转换器导出 PDF（优先本机 Microsoft Office COM，其次 WPS 的 KWPS/KET/KWPP，再其次 LibreOffice headless），再走和 PDF 同一套 pdfium 渲染、缩放和翻页。COM 由独立 PowerShell 进程驱动，超时 90 秒即放弃，卡住不会连累主程序；转换结果按「路径 + 大小 + 修改时间」缓存到 `%LOCALAPPDATA%\peekrs\cache\office`（上限 300 个 / 300 MB，超了先删最旧的），同一文件第二次之后秒开；转换失败时，提示会列出每个转换器各自的原因。
 - **设置界面**：托盘菜单「设置…」打开一个居中的自绘小窗，四组胶囊选项即点即生效并写入配置：外观（跟随系统 / 深色 / 浅色）、预览键（空格 / Tab / ` ）、方向键翻页（开 / 关）、图片缩放上限（200% / 400% / 800% / 1600%）；改动立刻反映到托盘提示和已打开的预览窗，Esc 或点到窗外关闭。
-- **插件**：从 `plugins\*.dll` 与 `%LOCALAPPDATA%\peekrs\plugins\*.dll` 加载，按扩展名分发；示例插件 `peekrs-plugin-torrent` 会把种子文件渲染成一张摘要卡。插件卡片同样是「标题栏 + 内容区」，窗口高度按行数收紧；插件不参与鼠标交互。
+- **网页与视频（WebView2 插件）**：`.html/.htm/.mhtml` 直接按浏览器渲染，`.svg` 居中按背景色展示；`.mp4/.webm/.mov/.m4v` 用浏览器自带的播放器（居中黑底 + 原生进度条、音量、全屏）。它们不是截成图片，而是把插件自己的子窗口放进预览窗的内容区：能滚动、能点、能播放。需要本机有 Microsoft Edge WebView2 运行时（Win11 自带；缺失时显示一行提示并说明需要安装）。
+- **插件**：从 `plugins\*.dll` 与 `%LOCALAPPDATA%\peekrs\plugins\*.dll` 加载，按扩展名分发；官方插件有 `peekrs-plugin-torrent`（把种子文件渲染成一张摘要卡）和 `peekrs-plugin-web`（网页 / SVG / 视频）。插件结果可以是位图、文本，也可以是插件自己创建的子窗口（`kind::HWND`：宿主提供内容容器、负责尺寸与显隐，关闭时调 `release_window` 让插件拆掉窗口）。插件卡片同样是「标题栏 + 内容区」，窗口高度按行数收紧。
 - **托盘**：常驻程序图标（图标内嵌在 exe 里，资源管理器、任务栏、托盘一致），菜单里是「关于 / 检查更新 / 设置… / 外观（跟随系统 · 深色 · 浅色） / 开机自动运行 / 退出」，悬停提示带当前预览键。自启写 `HKCU\...\Run`。
 - **多选**：一次选中多个文件按空格，先看第一个，标题栏标出 `1/5`；←/→ 只在这几个选中项之间走，不会顺到同目录的其他文件。
 - **深浅色**：深色 / 浅色 / 跟随系统（读 `AppsUseLightTheme`）三档；托盘里改完立刻重绘并写进设置文件，系统自己换主题时（`WM_SETTINGCHANGE`）也会跟上。
@@ -38,6 +39,7 @@ Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：
 crates/peekrs-abi     插件 ABI：PreviewRequest / PreviewResult / PluginVTable
 crates/peekrs         主程序：热键、单实例、预览窗、内置渲染、插件加载
 plugins/peekrs-plugin-torrent   示例插件（bencode 解析 + 摘要卡）
+plugins/peekrs-plugin-web       官方插件（WebView2：网页 / SVG / 视频，返回子窗口）
 docs/plugin-abi.md     ABI 规范：字段、所有权、版本演进
 ```
 
@@ -71,7 +73,7 @@ cargo test --workspace
 pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 ```
 
-`PluginVTable` 里声明名字、版本、认领的扩展名，以及 `create` / `can_handle` / `render` / `free_result` / `destroy` 五个回调。返回结果有两种：BGRA 像素，或一段文本（核心负责字体和滚动）。完整字段、所有权规则和版本演进见 [docs/plugin-abi.md](docs/plugin-abi.md)，可直接照抄 `plugins/peekrs-plugin-torrent`。
+`PluginVTable` 里声明名字、版本、认领的扩展名，以及 `create` / `can_handle` / `render` / `free_result` / `release_window` / `destroy` 六个回调。返回结果有三种：BGRA 像素、一段文本（核心负责字体和滚动），或插件自己创建的子窗口（`kind::HWND`，核心提供容器窗口并负责尺寸、显隐与居中）。完整字段、所有权规则和版本演进见 [docs/plugin-abi.md](docs/plugin-abi.md)，可直接照抄 `plugins/peekrs-plugin-torrent`（位图/文本）或 `plugins/peekrs-plugin-web`（子窗口）。
 
 两条硬约定：
 
@@ -89,14 +91,14 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 - 文本预览只能选中和复制（鼠标加 Ctrl+A / Ctrl+C），没有 Ctrl+F 查找，也不能像编辑器那样点进去改字。
 - PDF 只按页渲染成图片：不能选文字、不能搜索、没有连续滚动和目录书签，加密或损坏的文件给出错误提示。
 - Office 预览依赖本机装着的 Office / WPS / LibreOffice：没装任何一个就只能看到错误提示。首次打开一个文件要等转换器启动（通常 3–10 秒），之后走缓存是秒开；改了文件（大小或修改时间变了）会重新转换。转换的是“打印版式”——Excel 按打印分页拆页，宽表可能被拆到多页，没有打印区域的表格会带空白页边；转不了的文件（加密、损坏）显示转换器报错。转换超时（90 秒）只杀掉转换进程本身，已在运行的 Word/WPS 文档窗口不受影响。
-- 视频 / 压缩包 / 电子书都还没有内置渲染器。
+- 网页与视频插件依赖 WebView2 运行时：Win11 自带，Win10 或精简系统可能需要装「Microsoft Edge WebView2 Runtime」。网页是完整的浏览器内核，脚本、联网、CSS 动画都会真的跑；播放格式取决于 WebView2 内置解码器（H.264/AAC 的 MP4、WebM/VP9 没问题，MKV/AVI/HEVC 等未认领，仍落到“没有预览”。
 
 ## 路线图
 
 1. **0.6**（已完成）：设置界面（预览键、翻页开关、图片缩放上限）+ PDF（pdfium）。
 2. **0.7**（已完成）：Office 走“导出 PDF 再渲染”的管线（外部转换器，带缓存）。
-3. **0.8**：插件 ABI 增加 `HWND` 结果类型，把视频（libmpv）和网页（WebView2）交给插件，核心继续只做窗口；之后可再加一条“托管系统 Office 预览处理器”的 Office 路线。
-4. 之后：自然排序、内存/大图预算、更多文件管理器接入、文本内 Ctrl+F 查找、自动下载更新。
+3. **0.8**（已完成）：插件 ABI 增加 `HWND` 结果类型（`parent_hwnd` / `release_window`），宿主承载插件子窗口；官方 `peekrs-plugin-web` 用 WebView2 预览网页、SVG 和视频。
+4. 之后：自然排序、内存/大图预算、更多文件管理器接入、文本内 Ctrl+F 查找、自动下载更新，以及“托管系统 Office 预览处理器”的 Office 路线。
 
 ## 与 QuickLook 的关系
 

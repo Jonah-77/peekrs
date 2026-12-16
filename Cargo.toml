@@ -4,10 +4,11 @@ members = [
     "crates/peekrs-abi",
     "crates/peekrs",
     "plugins/peekrs-plugin-torrent",
+    "plugins/peekrs-plugin-web",
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.82"
 authors = ["Jonah-77"]

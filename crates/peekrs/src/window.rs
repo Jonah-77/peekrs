@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -54,9 +54,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOP, IDC_ARROW, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW,
+    HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
@@ -85,6 +86,8 @@ static HOST: Mutex<Option<Host>> = Mutex::new(None);
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
 static PENDING: Mutex<Option<(u64, Rendered, bool)>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+/// HWND of the child window plugins put their own windows into.
+static CONTENT_HOST: AtomicIsize = AtomicIsize::new(0);
 
 /// How a text preview is laid out.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +141,8 @@ enum Content {
     },
     /// A sentence, not content: "no renderer", "too large to decode".
     Message(String),
+    /// A child window a plugin created; it covers the content area.
+    Child,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -266,6 +271,9 @@ struct State {
     /// The PDF file the pages are rendered from: the previewed `.pdf` itself,
     /// or the cached conversion of an Office document.
     pdf_source: Option<PathBuf>,
+    /// Child window a plugin created for this preview; released through the
+    /// plugin when the preview closes or is replaced.
+    child: Option<isize>,
     /// Last left click: when, where, and how many in a row - double and triple
     /// clicks are counted here because the window class does not ask Windows
     /// for `WM_LBUTTONDBLCLK`.
@@ -297,6 +305,7 @@ impl Default for State {
             selection: None,
             pdf: None,
             pdf_source: None,
+            child: None,
             last_click: None,
             title: String::new(),
             meta: String::new(),
@@ -370,6 +379,35 @@ pub fn init(host: Host) -> Result<(), String> {
             size_of::<i32>() as u32,
         );
 
+        // The child window plugin previews are parented to. It lives on this
+        // thread with the preview window and is only shown while a plugin's
+        // own child window is on screen.
+        let content_class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(content_wndproc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: w!("peekrs-content"),
+            ..Default::default()
+        };
+        RegisterClassW(&content_class);
+        let container = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("peekrs-content"),
+            w!(""),
+            WS_CHILD | WS_CLIPCHILDREN,
+            0,
+            0,
+            10,
+            10,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|error| format!("创建内容容器失败：{error}"))?;
+        CONTENT_HOST.store(container.0 as isize, Ordering::SeqCst);
+
         STATE.with(|state| {
             if let Ok(mut state) = state.try_borrow_mut() {
                 state.hwnd = hwnd;
@@ -383,6 +421,75 @@ pub fn init(host: Host) -> Result<(), String> {
 
 pub fn hwnd() -> HWND {
     with_state(|state| state.hwnd).unwrap_or_default()
+}
+
+/// The host-owned container plugins parent their windows to.
+fn container() -> HWND {
+    HWND(CONTENT_HOST.load(Ordering::SeqCst) as *mut c_void)
+}
+
+fn hide_container() {
+    let container = container();
+    if !container.0.is_null() {
+        unsafe {
+            let _ = ShowWindow(container, SW_HIDE);
+        }
+    }
+}
+
+/// Moves and resizes the container to cover the preview window's content area.
+/// Called before a render request (so the plugin sees the final size) and
+/// whenever the window moves or resizes.
+fn layout_container(hwnd: HWND) {
+    let container = container();
+    if container.0.is_null() || hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let area = content_area(&client, dpi);
+        let _ = SetWindowPos(
+            container,
+            None,
+            area.left,
+            area.top,
+            (area.right - area.left).max(0),
+            (area.bottom - area.top).max(0),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Paints the container background (visible for a moment before a plugin's
+/// window covers it, or when the plugin paints nothing).
+unsafe extern "system" fn content_wndproc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut paint_struct = PAINTSTRUCT::default();
+            let device = BeginPaint(hwnd, &mut paint_struct);
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            fill(device, &client, theme::current().background);
+            let _ = EndPaint(hwnd, &paint_struct);
+            LRESULT(0)
+        }
+        WM_PRINTCLIENT => {
+            let device = HDC(wparam.0 as *mut c_void);
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            fill(device, &client, theme::current().background);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
 }
 
 pub fn is_visible() -> bool {
@@ -452,6 +559,9 @@ impl State {
 
     fn begin(&mut self, path: PathBuf) {
         self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        // Whatever plugin window was on screen belongs to the preview we are
+        // leaving; tell the plugin to tear it down.
+        self.drop_child();
 
         let name = path
             .file_name()
@@ -482,8 +592,37 @@ impl State {
         // HWND is not `Send`; the raw value is, and the worker only posts to it.
         let window = self.hwnd.0 as isize;
 
+        // The container has to be at its final size before the plugin runs so
+        // the child window it creates is born with the right dimensions.
+        let (predicted_w, predicted_h) = fit_size(&Content::Child, self.dpi(), false, None);
+        let area = content_area(
+            &RECT {
+                left: 0,
+                top: 0,
+                right: predicted_w,
+                bottom: predicted_h,
+            },
+            self.dpi(),
+        );
+        let content_w = (area.right - area.left).max(0);
+        let content_h = (area.bottom - area.top).max(0);
+        let parent = container().0 as isize;
+        if parent != 0 {
+            unsafe {
+                let _ = SetWindowPos(
+                    container(),
+                    None,
+                    area.left,
+                    area.top,
+                    content_w,
+                    content_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+
         std::thread::spawn(move || {
-            let (rendered, from_plugin) = render_file(&path);
+            let (rendered, from_plugin) = render_file(&path, parent, content_w, content_h);
             *PENDING.lock().unwrap_or_else(|error| error.into_inner()) =
                 Some((generation, rendered, from_plugin));
             unsafe {
@@ -508,6 +647,9 @@ impl State {
         };
         // A newer space press or arrow move has already superseded this result.
         if generation != self.generation {
+            if let Rendered::Hwnd { hwnd } = &rendered {
+                crate::host::release_window(*hwnd);
+            }
             return;
         }
 
@@ -529,6 +671,7 @@ impl State {
         self.selection = None;
         self.pdf = None;
         self.pdf_source = None;
+        self.drop_child();
 
         self.content = match rendered {
             Rendered::Image {
@@ -557,6 +700,10 @@ impl State {
                 }
             }
             Rendered::Text(body) => Content::Text { body, style },
+            Rendered::Hwnd { hwnd } => {
+                self.child = Some(hwnd);
+                Content::Child
+            }
             Rendered::Folder { entries, total } => Content::Folder { entries, total },
             Rendered::Message(message) => Content::Message(message),
         };
@@ -578,12 +725,22 @@ impl State {
         self.present();
     }
 
+    /// Tells the plugin that owned the child window on screen to tear it
+    /// down, and hides the container it lived in.
+    fn drop_child(&mut self) {
+        if let Some(hwnd) = self.child.take() {
+            crate::host::release_window(hwnd);
+        }
+        hide_container();
+    }
+
     fn close_preview(&mut self) {
         if !self.hwnd.0.is_null() {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
+        self.drop_child();
 
         // Bitmaps and wrapped text are the only things here worth real memory;
         // drop them instead of keeping the last preview alive until the next
@@ -848,6 +1005,19 @@ impl State {
             let _ = SetForegroundWindow(self.hwnd);
             let _ = InvalidateRect(Some(self.hwnd), None, true);
         }
+
+        // A plugin child window covers the content area: make sure the
+        // container sits right there and is visible before the child shows.
+        layout_container(self.hwnd);
+        if matches!(self.content, Content::Child) && self.child.is_some() {
+            unsafe {
+                let container = container();
+                if !container.0.is_null() {
+                    let _ = ShowWindow(container, SW_SHOW);
+                    let _ = InvalidateRect(Some(container), None, true);
+                }
+            }
+        }
     }
 
     fn dpi(&self) -> u32 {
@@ -973,7 +1143,12 @@ impl State {
 /// plugin can only fail its own preview. The flag says whether a plugin
 /// produced the result: its text keeps its own spacing instead of being
 /// re-flowed as prose.
-fn render_file(path: &Path) -> (Rendered, bool) {
+fn render_file(
+    path: &Path,
+    parent: isize,
+    content_width: i32,
+    content_height: i32,
+) -> (Rendered, bool) {
     let _guard = RENDER_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -982,7 +1157,15 @@ fn render_file(path: &Path) -> (Rendered, bool) {
         let host = HOST.lock().unwrap_or_else(|error| error.into_inner());
         host.as_ref().and_then(|host| {
             let (_, _, width, height) = work_area();
-            host.render(path, width, height, false)
+            host.render(
+                path,
+                width,
+                height,
+                false,
+                parent,
+                content_width,
+                content_height,
+            )
         })
     }))
     .unwrap_or_else(|_| {
@@ -1103,6 +1286,7 @@ fn fit_size(
             clamp(scale(720, dpi), height.max(scale(240, dpi)))
         }
         Content::Message(_) | Content::Loading => clamp(scale(600, dpi), scale(300, dpi)),
+        Content::Child => clamp(scale(1040, dpi), scale(760, dpi)),
         Content::Empty => clamp(scale(600, dpi), scale(400, dpi)),
     }
 }
@@ -1179,14 +1363,15 @@ fn kind_of(path: &Path) -> &'static str {
             "文本"
         }
         "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "hpp" | "cs" | "go" | "java" | "sh"
-        | "html" | "css" | "sql" => "代码",
+        | "css" | "sql" => "代码",
+        "html" | "htm" | "mhtml" => "网页",
         "torrent" => "种子",
         "pdf" => "PDF",
         "doc" | "docx" => "Word 文档",
         "xls" | "xlsx" => "表格",
         "ppt" | "pptx" => "幻灯片",
         "zip" | "rar" | "7z" | "tar" | "gz" => "压缩包",
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => "视频",
+        "mp4" | "mkv" | "mov" | "m4v" | "avi" | "webm" => "视频",
         "mp3" | "wav" | "flac" | "m4a" => "音频",
         "lnk" => "快捷方式",
         "exe" | "dll" | "sys" => "程序",
@@ -1332,6 +1517,7 @@ unsafe extern "system" fn wndproc(
                 // the wrong characters.
                 state.selection = None;
             });
+            layout_container(hwnd);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1830,6 +2016,8 @@ fn draw_client(hwnd: HWND, device: HDC) {
                     );
                     state.rows = rows;
                 }
+                // The plugin's own child window covers this area.
+                Content::Child => {}
             }
         });
     }

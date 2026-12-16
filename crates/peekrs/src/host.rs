@@ -13,11 +13,48 @@
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use libloading::{Library, Symbol};
 use peekrs_abi::{kind, rc, EntryFn, PluginVTable, PreviewRequest, PreviewResult, ENTRY_SYMBOL};
 
 use crate::render::Rendered;
+
+/// The plugin window currently on screen, remembered outside `Host` so the UI
+/// thread can release it while the worker thread is busy rendering the next
+/// file (holding `Host`'s lock for the length of a conversion).
+struct ChildWindow {
+    hwnd: isize,
+    release: Option<unsafe extern "C" fn(*mut c_void, isize)>,
+    instance: *mut c_void,
+}
+
+// SAFETY: the plugin library stays mapped for the life of the process, so the
+// callback and the instance pointer remain valid; calls are serialised by the
+// mutex.
+unsafe impl Send for ChildWindow {}
+
+static CHILD: Mutex<Option<ChildWindow>> = Mutex::new(None);
+
+/// Tells the plugin that owned `hwnd` that its window left the screen.
+pub fn release_window(hwnd: isize) {
+    let taken = {
+        let mut slot = CHILD.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref().map(|child| child.hwnd) == Some(hwnd) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+
+    if let Some(child) = taken {
+        if let Some(release) = child.release {
+            // SAFETY: the closure came from a plugin whose library is still
+            // loaded, with the instance that plugin returned from `create`.
+            unsafe { release(child.instance, hwnd) };
+        }
+    }
+}
 
 pub struct Host {
     plugins: Vec<Plugin>,
@@ -52,11 +89,26 @@ impl Host {
         Host { plugins }
     }
 
-    /// Asks every plugin that claims the extension, in load order.
-    pub fn render(&self, path: &Path, width: i32, height: i32, dark: bool) -> Option<Rendered> {
+    /// Asks every plugin that claims the extension, in load order. `parent`
+    /// is the host content container handed to plugins that return windows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &self,
+        path: &Path,
+        width: i32,
+        height: i32,
+        dark: bool,
+        parent: isize,
+        content_width: i32,
+        content_height: i32,
+    ) -> Option<Rendered> {
         let extension = extension_of(path)?;
         let utf16: Vec<u16> = path.as_os_str().encode_wide().collect();
-        let request = PreviewRequest::new(&utf16, width, height, 1.0, dark);
+        let request = PreviewRequest::new(&utf16, width, height, 1.0, dark).with_parent(
+            parent,
+            content_width,
+            content_height,
+        );
 
         for plugin in &self.plugins {
             if !plugin
@@ -70,6 +122,15 @@ impl Host {
             // SAFETY: the table and instance belong to a library that is still
             // mapped, and `request` outlives the call.
             match unsafe { plugin.render(&request) } {
+                Some(Rendered::Hwnd { hwnd }) => {
+                    let table = unsafe { &*plugin.table };
+                    *CHILD.lock().unwrap_or_else(|error| error.into_inner()) = Some(ChildWindow {
+                        hwnd,
+                        release: table.release_window,
+                        instance: plugin.instance,
+                    });
+                    return Some(Rendered::Hwnd { hwnd });
+                }
                 Some(rendered) => return Some(rendered),
                 None => continue,
             }
@@ -210,6 +271,7 @@ fn convert(result: &PreviewResult) -> Option<Rendered> {
             })
         }
         kind::TEXT => result.text_string().map(Rendered::Text),
+        kind::HWND if result.hwnd != 0 => Some(Rendered::Hwnd { hwnd: result.hwnd }),
         _ => result
             .error_string()
             .map(Rendered::Message)
