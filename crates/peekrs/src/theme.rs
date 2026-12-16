@@ -56,6 +56,8 @@ pub struct Palette {
     pub accent: COLORREF,
     pub rule: COLORREF,
     pub code_bg: COLORREF,
+    /// Backdrop of selected text.
+    pub selection: COLORREF,
 }
 
 const DARK: Palette = Palette {
@@ -67,6 +69,7 @@ const DARK: Palette = Palette {
     accent: rgb(79, 209, 197),
     rule: rgb(52, 57, 62),
     code_bg: rgb(24, 27, 31),
+    selection: rgb(45, 88, 93),
 };
 
 const LIGHT: Palette = Palette {
@@ -78,6 +81,7 @@ const LIGHT: Palette = Palette {
     accent: rgb(13, 148, 136),
     rule: rgb(222, 226, 231),
     code_bg: rgb(240, 243, 246),
+    selection: rgb(191, 225, 233),
 };
 
 /// 0 = dark, 1 = light. Only the resolved palette is shared; the user's choice

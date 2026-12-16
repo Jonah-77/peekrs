@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    GlobalFree, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -39,11 +39,16 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
     SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE,
-    VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
@@ -150,6 +155,16 @@ struct Fonts {
     h3: HFONT,
 }
 
+/// One wrapped line of plain text. `source_line` and `space_before` let a
+/// selection put back together what wrapping took apart: two lines that came
+/// from the same source line join without a newline, and a space the wrapper
+/// dropped at the break comes back as one.
+struct TextLine {
+    text: String,
+    source_line: usize,
+    space_before: bool,
+}
+
 /// Wrapped text, cached per size: wrapping every line of a 2 MB log on every
 /// paint would make scrolling crawl.
 struct TextLines {
@@ -160,7 +175,7 @@ struct TextLines {
     /// X offset of the second column in preformatted text, derived from the
     /// widest `label\tvalue` prefix so plugin cards line up.
     column: i32,
-    lines: Vec<String>,
+    lines: Vec<TextLine>,
 }
 
 /// One laid-out line of a Markdown preview.
@@ -171,6 +186,11 @@ struct VisLine {
     pad: i32,
     height: i32,
     spans: Vec<(markdown::Span, String)>,
+    /// Source line this visual line came from: continuation lines of one
+    /// paragraph share it, so a copy does not turn a soft wrap into a newline.
+    source_line: usize,
+    /// The wrapper dropped a space where this line begins.
+    space_before: bool,
 }
 
 /// Markdown laid out at a given width; rebuilt when the width or DPI changes.
@@ -179,6 +199,37 @@ struct RichLines {
     dpi: u32,
     total: i32,
     lines: Vec<VisLine>,
+}
+
+/// A spot in the laid-out text: which visible line, and how many UTF-16 units
+/// into that line's text. Ordered the same way a reader would order them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DocPos {
+    line: usize,
+    offset: usize,
+}
+
+/// A text selection. The focus moves with the drag; the anchor stays put, and
+/// `ordered` puts them in document order for drawing and copying.
+#[derive(Clone, Copy, Debug)]
+struct Selection {
+    anchor: DocPos,
+    focus: DocPos,
+    dragging: bool,
+}
+
+impl Selection {
+    fn ordered(&self) -> (DocPos, DocPos) {
+        if self.anchor <= self.focus {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.anchor == self.focus
+    }
 }
 
 struct State {
@@ -205,6 +256,13 @@ struct State {
     pan: (i32, i32),
     /// Cursor position while the left button drags an image.
     dragging: Option<(i32, i32)>,
+    /// Text selection, when the current preview is text and the user dragged
+    /// one out. Persists across scrolls; dropped on the next preview.
+    selection: Option<Selection>,
+    /// Last left click: when, where, and how many in a row - double and triple
+    /// clicks are counted here because the window class does not ask Windows
+    /// for `WM_LBUTTONDBLCLK`.
+    last_click: Option<(Instant, i32, i32, u8)>,
     title: String,
     meta: String,
     generation: u64,
@@ -229,6 +287,8 @@ impl Default for State {
             zoom: None,
             pan: (0, 0),
             dragging: None,
+            selection: None,
+            last_click: None,
             title: String::new(),
             meta: String::new(),
             generation: 0,
@@ -403,6 +463,7 @@ impl State {
         self.zoom = None;
         self.pan = (0, 0);
         self.dragging = None;
+        self.selection = None;
         self.path = Some(path.clone());
         self.present();
 
@@ -454,6 +515,7 @@ impl State {
         self.rows.clear();
         self.hover = None;
         self.scroll = 0;
+        self.selection = None;
 
         self.content = match rendered {
             Rendered::Image {
@@ -508,6 +570,8 @@ impl State {
         self.zoom = None;
         self.pan = (0, 0);
         self.dragging = None;
+        self.selection = None;
+        self.last_click = None;
         self.scroll = 0;
         self.path = None;
         self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -1167,6 +1231,9 @@ unsafe extern "system" fn wndproc(
                 state.text = None;
                 state.rich = None;
                 state.rows.clear();
+                // Offsets refer to the old wrap: after a re-flow they point at
+                // the wrong characters.
+                state.selection = None;
             });
             LRESULT(0)
         }
@@ -1221,6 +1288,27 @@ unsafe extern "system" fn wndproc(
                     return true;
                 }
 
+                // Dragging across text moves the far end of the selection.
+                if state
+                    .selection
+                    .map(|selection| selection.dragging)
+                    .unwrap_or(false)
+                {
+                    let hdc = unsafe { GetDC(Some(state.hwnd)) };
+                    if !hdc.0.is_null() {
+                        unsafe {
+                            if let Some(pos) = state.hit_test(hdc, x, y) {
+                                if let Some(selection) = state.selection.as_mut() {
+                                    selection.focus = pos;
+                                }
+                            }
+                            let _ = ReleaseDC(Some(state.hwnd), hdc);
+                            let _ = InvalidateRect(Some(state.hwnd), None, false);
+                        }
+                    }
+                    return true;
+                }
+
                 if !matches!(state.content, Content::Folder { .. }) {
                     return false;
                 }
@@ -1248,16 +1336,88 @@ unsafe extern "system" fn wndproc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut repaint = false;
             with_state_mut(|state| {
-                // Only a picture that is bigger than its frame is worth dragging.
                 if matches!(state.content, Content::Image { .. }) {
+                    // Only a picture that is bigger than its frame is worth dragging.
                     state.dragging = Some((x, y));
+                    return;
                 }
+                if !matches!(state.content, Content::Text { .. }) {
+                    return;
+                }
+
+                let hdc = unsafe { GetDC(Some(state.hwnd)) };
+                if hdc.0.is_null() {
+                    return;
+                }
+                let pos = unsafe { state.hit_test(hdc, x, y) };
+                unsafe {
+                    let _ = ReleaseDC(Some(state.hwnd), hdc);
+                }
+                let Some(pos) = pos else { return };
+
+                // Count consecutive clicks in the same spot: the window class
+                // does not ask Windows for WM_LBUTTONDBLCLK, so it is counted
+                // here instead.
+                let count = match state.last_click {
+                    Some((at, lx, ly, count))
+                        if at.elapsed().as_millis() < 400
+                            && (lx - x).abs() <= 4
+                            && (ly - y).abs() <= 4 =>
+                    {
+                        (count + 1).min(3)
+                    }
+                    _ => 1,
+                };
+                state.last_click = Some((Instant::now(), x, y, count));
+
+                // One click starts a drag, two take the word, three the line.
+                let (anchor, focus) = match count {
+                    2 => state.word_at(pos).unwrap_or((pos, pos)),
+                    3 => state.line_at(pos).unwrap_or((pos, pos)),
+                    _ => (pos, pos),
+                };
+                state.selection = Some(Selection {
+                    anchor,
+                    focus,
+                    dragging: count == 1,
+                });
+                if count == 1 {
+                    unsafe {
+                        let _ = SetCapture(state.hwnd);
+                    }
+                }
+                repaint = true;
             });
+            if repaint {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+            // Finishing a text drag ends the selection gesture, not a folder row
+            // click.
+            let was_text_drag = with_state_mut(|state| {
+                if let Some(selection) = state.selection.as_mut() {
+                    if selection.dragging {
+                        selection.dragging = false;
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        return true;
+                    }
+                }
+                false
+            })
+            .unwrap_or(false);
+            if was_text_drag {
+                return LRESULT(0);
+            }
 
             // A click that ends a drag belongs to the pan, not to a folder row.
             let was_dragging =
@@ -1327,6 +1487,20 @@ unsafe extern "system" fn wndproc(
             .contains(&key)
             {
                 with_state_mut(|state| state.scroll_by_key(key));
+            } else if key == VK_C.0 || key == VK_A.0 {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                if ctrl {
+                    with_state_mut(|state| {
+                        if key == VK_A.0 {
+                            state.select_all();
+                        } else {
+                            state.copy_selection();
+                        }
+                        unsafe {
+                            let _ = InvalidateRect(Some(state.hwnd), None, false);
+                        }
+                    });
+                }
             } else if key == 0x30 || key == 0x31 {
                 // `0` fits the picture to the window, `1` shows it at 100%.
                 let fit = key == 0x30;
@@ -1465,6 +1639,7 @@ fn paint(hwnd: HWND) {
             let body_font = fonts.body;
             let mono_font = fonts.mono;
             let grid_font = fonts.grid;
+            let selection = state.selection.as_ref().map(Selection::ordered);
 
             match &mut state.content {
                 Content::Empty => {}
@@ -1486,6 +1661,7 @@ fn paint(hwnd: HWND) {
                     &fonts,
                     &mut state.rich,
                     &mut state.scroll,
+                    selection,
                 ),
                 Content::Text { body, style } => draw_text(
                     device,
@@ -1498,6 +1674,7 @@ fn paint(hwnd: HWND) {
                     grid_font,
                     &mut state.text,
                     &mut state.scroll,
+                    selection,
                 ),
                 Content::Image {
                     bgra,
@@ -1649,6 +1826,7 @@ unsafe fn draw_text(
     grid_font: HFONT,
     cache: &mut Option<TextLines>,
     scroll: &mut i32,
+    selection: Option<(DocPos, DocPos)>,
 ) {
     let pad = scale(TEXT_PADDING, dpi);
     let code = style == TextStyle::Code;
@@ -1711,6 +1889,7 @@ unsafe fn draw_text(
 
     let digits = layout.lines.len().to_string().len().max(2);
     for (offset, line) in layout.lines.iter().skip(first).enumerate() {
+        let index = first + offset;
         let y = top + offset as i32 * layout.line_height - (*scroll % layout.line_height);
         if y + layout.line_height > bottom {
             break;
@@ -1724,13 +1903,41 @@ unsafe fn draw_text(
                 bottom: y + layout.line_height,
             };
             SetTextColor(hdc, theme::current().rule);
-            let label = format!("{:>width$}", first + offset + 1, width = digits);
+            let label = format!("{:>width$}", index + 1, width = digits);
             text_units(
                 hdc,
                 &label,
                 &mut number,
                 DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX,
             );
+        }
+
+        // Selected text gets a backdrop before the glyphs go on top of it.
+        if let Some((start, end)) = selection {
+            if index >= start.line && index <= end.line {
+                let units: Vec<u16> = line.text.encode_utf16().collect();
+                let lo = if index == start.line { start.offset } else { 0 }.min(units.len());
+                let hi = if index == end.line {
+                    end.offset
+                } else {
+                    units.len()
+                }
+                .min(units.len());
+                if hi > lo {
+                    let x0 = left + gutter + units_width(hdc, &units[..lo], font);
+                    let x1 = left + gutter + units_width(hdc, &units[..hi], font);
+                    fill(
+                        hdc,
+                        &RECT {
+                            left: x0,
+                            top: y,
+                            right: x1.max(x0 + 1),
+                            bottom: y + layout.line_height,
+                        },
+                        theme::current().selection,
+                    );
+                }
+            }
         }
 
         let mut rect = RECT {
@@ -1745,7 +1952,7 @@ unsafe fn draw_text(
         // column so the card reads as a table even when the labels mix CJK and
         // Latin, which no font keeps aligned by spaces alone.
         if !code && layout.column > 0 {
-            if let Some((label, value)) = line.split_once('\t') {
+            if let Some((label, value)) = line.text.split_once('\t') {
                 text_units(hdc, label, &mut rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
                 let mut value_rect = RECT {
                     left: rect.left + layout.column,
@@ -1772,7 +1979,7 @@ unsafe fn draw_text(
             } else {
                 DT_END_ELLIPSIS
             };
-        text_units(hdc, line, &mut rect, flags);
+        text_units(hdc, &line.text, &mut rect, flags);
     }
 
     SelectObject(hdc, previous);
@@ -1808,23 +2015,31 @@ unsafe fn draw_text(
 /// Breaks `body` into lines that fit `width` pixels, using the real font
 /// metrics; `GetTextExtentExPointW` reports how many characters fit, so this
 /// stays correct for CJK, emoji and proportional fonts alike.
-fn wrap(body: &str, hdc: HDC, width: i32, verbatim: bool) -> Vec<String> {
+fn wrap(body: &str, hdc: HDC, width: i32, verbatim: bool) -> Vec<TextLine> {
     /// Enough for any preview worth reading, small enough to stay instant.
     const MAX_LINES: usize = 6000;
 
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<TextLine> = Vec::new();
 
-    for raw in body.split('\n') {
+    for (id, raw) in body.split('\n').enumerate() {
         let line = raw.replace('\t', "    ");
         let units: Vec<u16> = line.encode_utf16().collect();
 
         if units.is_empty() {
-            lines.push(String::new());
+            lines.push(TextLine {
+                text: String::new(),
+                source_line: id,
+                space_before: false,
+            });
             continue;
         }
 
         if verbatim {
-            lines.push(line);
+            lines.push(TextLine {
+                text: line,
+                source_line: id,
+                space_before: false,
+            });
             if lines.len() >= MAX_LINES {
                 break;
             }
@@ -1832,9 +2047,14 @@ fn wrap(body: &str, hdc: HDC, width: i32, verbatim: bool) -> Vec<String> {
         }
 
         let mut start = 0usize;
+        let mut space_before = false;
         while start < units.len() {
             if lines.len() >= MAX_LINES {
-                lines.push("…（内容过长，已截断）".to_string());
+                lines.push(TextLine {
+                    text: "…（内容过长，已截断）".to_string(),
+                    source_line: id,
+                    space_before: false,
+                });
                 return lines;
             }
 
@@ -1860,16 +2080,24 @@ fn wrap(body: &str, hdc: HDC, width: i32, verbatim: bool) -> Vec<String> {
 
             let piece = String::from_utf16_lossy(&rest[..take]);
             let trimmed = piece.trim_end();
-            lines.push(if trimmed.is_empty() && !piece.is_empty() {
+            let text = if trimmed.is_empty() && !piece.is_empty() {
                 String::new()
             } else {
                 trimmed.to_string()
+            };
+            lines.push(TextLine {
+                text,
+                source_line: id,
+                space_before,
             });
 
             start += take;
+            let mut skipped = false;
             while start < units.len() && units[start] == u16::from(b' ') {
                 start += 1;
+                skipped = true;
             }
+            space_before = skipped;
         }
     }
 
@@ -1878,11 +2106,11 @@ fn wrap(body: &str, hdc: HDC, width: i32, verbatim: bool) -> Vec<String> {
 
 /// Widest `label` before the tab in a preformatted block, plus a gap: the two
 /// columns of a plugin card then start at the same x on every row.
-fn column_width(hdc: HDC, lines: &[String], dpi: u32) -> i32 {
+fn column_width(hdc: HDC, lines: &[TextLine], dpi: u32) -> i32 {
     let mut widest = 0;
 
     for line in lines {
-        if let Some((label, _)) = line.split_once('\t') {
+        if let Some((label, _)) = line.text.split_once('\t') {
             let units: Vec<u16> = label.encode_utf16().collect();
             if units.is_empty() {
                 continue;
@@ -1933,6 +2161,7 @@ unsafe fn text_units(hdc: HDC, text: &str, rect: &mut RECT, flags: DRAW_TEXT_FOR
 
 /// Draws a Markdown preview: headings at their own sizes, list markers, quote
 /// bars, fenced code on a slightly lighter band. Layout is cached per width.
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_markdown(
     hdc: HDC,
     area: &RECT,
@@ -1941,6 +2170,7 @@ unsafe fn draw_markdown(
     fonts: &Fonts,
     cache: &mut Option<RichLines>,
     scroll: &mut i32,
+    selection: Option<(DocPos, DocPos)>,
 ) {
     let pad = scale(TEXT_PADDING, dpi);
     let left = area.left + pad;
@@ -2067,6 +2297,34 @@ unsafe fn draw_markdown(
             // The marker was drawn with the body face; the text follows it.
         }
 
+        // Selected text: backdrop under the glyphs, from the first selected
+        // character to the last.
+        if let Some((start, end)) = selection {
+            if index >= start.line && index <= end.line {
+                let runs = vis_runs(line, fonts);
+                let total: usize = runs
+                    .iter()
+                    .map(|(_, text)| text.encode_utf16().count())
+                    .sum();
+                let lo = if index == start.line { start.offset } else { 0 }.min(total);
+                let hi = if index == end.line { end.offset } else { total }.min(total);
+                if hi > lo {
+                    let x0 = x + x_of_offset(hdc, &runs, lo);
+                    let x1 = x + x_of_offset(hdc, &runs, hi);
+                    fill(
+                        hdc,
+                        &RECT {
+                            left: x0,
+                            top: y,
+                            right: x1.max(x0 + 1),
+                            bottom: y + line.height,
+                        },
+                        theme::current().selection,
+                    );
+                }
+            }
+        }
+
         // A table row is one pre-padded string in a fixed-cell face, so it is
         // drawn whole: per-span runs would break the column alignment.
         if matches!(line.kind, markdown::Kind::Table { .. }) {
@@ -2088,18 +2346,7 @@ unsafe fn draw_markdown(
         }
 
         for (span, text) in &line.spans {
-            let span_font = match span {
-                markdown::Span::Code => fonts.mono,
-                markdown::Span::Strong
-                    if matches!(line.kind, markdown::Kind::Body)
-                        | matches!(line.kind, markdown::Kind::Bullet)
-                        | matches!(line.kind, markdown::Kind::Numbered(_))
-                        | matches!(line.kind, markdown::Kind::Quote) =>
-                {
-                    fonts.bold
-                }
-                _ => font,
-            };
+            let span_font = span_font(span, line.kind, fonts, font);
             let span_color = match span {
                 markdown::Span::Code => theme::current().accent,
                 _ => color,
@@ -2167,6 +2414,43 @@ fn marker_for(kind: &markdown::Kind) -> Option<String> {
     }
 }
 
+/// The face a span is drawn with, given the line's base face. Drawing,
+/// measuring and hit-testing all go through here so they cannot disagree.
+fn span_font(span: &markdown::Span, kind: markdown::Kind, fonts: &Fonts, base: HFONT) -> HFONT {
+    match span {
+        markdown::Span::Code => fonts.mono,
+        markdown::Span::Strong
+            if matches!(kind, markdown::Kind::Body)
+                | matches!(kind, markdown::Kind::Bullet)
+                | matches!(kind, markdown::Kind::Numbered(_))
+                | matches!(kind, markdown::Kind::Quote) =>
+        {
+            fonts.bold
+        }
+        _ => base,
+    }
+}
+
+/// The runs a laid-out Markdown line is made of, in order - the same grouping
+/// `draw_markdown` draws with, so offsets measured on them agree with the
+/// glyphs on screen.
+fn vis_runs(line: &VisLine, fonts: &Fonts) -> Vec<(HFONT, String)> {
+    let (base, _) = style_for_kind(line.kind, fonts);
+    if matches!(line.kind, markdown::Kind::Table { .. }) {
+        let text = line
+            .spans
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("  ");
+        return vec![(base, text)];
+    }
+    line.spans
+        .iter()
+        .map(|(span, text)| (span_font(span, line.kind, fonts, base), text.clone()))
+        .collect()
+}
+
 /// Draws one run at `rect.left` and advances the rect past it.
 unsafe fn draw_run(hdc: HDC, text: &str, font: HFONT, color: COLORREF, rect: &mut RECT) {
     if text.is_empty() || font.0.is_null() {
@@ -2201,6 +2485,9 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
     let mut total = 0;
     let parsed = markdown::parse(body);
     let mut index = 0;
+    // Numbers the source lines that actually produce visible output, so a copy
+    // knows where a soft wrap has to be joined again.
+    let mut source_id = 0usize;
 
     while index < parsed.len() {
         // A table is laid out as a whole: the columns are only known once every
@@ -2219,12 +2506,15 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
                 let header = row == 0
                     && matches!(parsed[index].kind, markdown::Kind::Table { header: true });
                 total += height;
+                source_id += 1;
                 lines.push(VisLine {
                     kind: markdown::Kind::Table { header },
                     indent: 0,
                     pad: 0,
                     height,
                     spans: vec![(markdown::Span::Text, text)],
+                    source_line: source_id,
+                    space_before: false,
                 });
             }
             index = end;
@@ -2263,12 +2553,15 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
                 continue;
             }
             total += height;
+            source_id += 1;
             lines.push(VisLine {
                 kind: source.kind,
                 indent,
                 pad: 0,
                 height,
                 spans: Vec::new(),
+                source_line: source_id,
+                space_before: false,
             });
             continue;
         }
@@ -2281,12 +2574,13 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
 
         // Code blocks keep their own line breaks and are clipped, not wrapped.
         let wrapped = if source.kind == markdown::Kind::Code {
-            vec![source.spans.clone()]
+            vec![(source.spans.clone(), false)]
         } else {
             wrap_spans(hdc, &source.spans, available, font, fonts)
         };
 
-        for (part, spans) in wrapped.into_iter().enumerate() {
+        source_id += 1;
+        for (part, (spans, space_before)) in wrapped.into_iter().enumerate() {
             total += height;
             lines.push(VisLine {
                 kind: if part == 0 {
@@ -2304,6 +2598,8 @@ unsafe fn layout_markdown(hdc: HDC, body: &str, width: i32, dpi: u32, fonts: &Fo
                 pad: 0,
                 height,
                 spans,
+                source_line: source_id,
+                space_before,
             });
         }
     }
@@ -2447,16 +2743,14 @@ unsafe fn wrap_spans(
     width: i32,
     line_font: HFONT,
     fonts: &Fonts,
-) -> Vec<Vec<(markdown::Span, String)>> {
-    let mut out: Vec<Vec<(markdown::Span, String)>> = vec![Vec::new()];
+) -> Vec<(Vec<(markdown::Span, String)>, bool)> {
+    // Each entry is a visual line, and whether the wrapper ate a space where it
+    // begins - a copy puts that space back.
+    let mut out: Vec<(Vec<(markdown::Span, String)>, bool)> = vec![(Vec::new(), false)];
     let mut used = 0;
 
     for (span, text) in spans {
-        let font = match span {
-            markdown::Span::Code => fonts.mono,
-            markdown::Span::Strong => fonts.bold,
-            markdown::Span::Text => line_font,
-        };
+        let font = span_font(span, markdown::Kind::Body, fonts, line_font);
 
         let units: Vec<u16> = text.encode_utf16().collect();
         let mut start = 0;
@@ -2482,10 +2776,10 @@ unsafe fn wrap_spans(
             if fitted <= 0 {
                 // Not even one glyph fits: start a new line unless this one is
                 // already empty, in which case a single character must go out.
-                if out.last().map(|line| line.is_empty()).unwrap_or(true) {
+                if out.last().map(|(line, _)| line.is_empty()).unwrap_or(true) {
                     fitted = 1;
                 } else {
-                    out.push(Vec::new());
+                    out.push((Vec::new(), false));
                     used = 0;
                     continue;
                 }
@@ -2495,7 +2789,7 @@ unsafe fn wrap_spans(
             let piece = String::from_utf16_lossy(&rest[..take]);
             used += measure(hdc, &piece, font);
 
-            if let Some(last) = out.last_mut() {
+            if let Some((last, _)) = out.last_mut() {
                 // Only the span that ends the line may absorb the piece: the
                 // runs of one visual line are laid out in order, so merging
                 // into an earlier run would shuffle the text.
@@ -2506,13 +2800,15 @@ unsafe fn wrap_spans(
             }
 
             start += take;
+            let mut skipped = false;
             while start < units.len() && units[start] == u16::from(b' ') {
                 used += measure(hdc, " ", font);
                 start += 1;
+                skipped = true;
             }
 
             if start < units.len() {
-                out.push(Vec::new());
+                out.push((Vec::new(), skipped));
                 used = 0;
             }
         }
@@ -2847,6 +3143,389 @@ fn fit_into(width: i32, height: i32, max_w: i32, max_h: i32) -> (i32, i32) {
     )
 }
 
+/// Width in pixels of `units` in `font`, without touching the caller's selected
+/// object.
+unsafe fn units_width(hdc: HDC, units: &[u16], font: HFONT) -> i32 {
+    if units.is_empty() || font.0.is_null() {
+        return 0;
+    }
+    let previous = SelectObject(hdc, HGDIOBJ(font.0));
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(hdc, units, &mut size);
+    SelectObject(hdc, previous);
+    size.cx
+}
+
+/// Where `offset` (UTF-16 units into the joined runs) sits, in pixels from the
+/// start of the line.
+unsafe fn x_of_offset(hdc: HDC, runs: &[(HFONT, String)], offset: usize) -> i32 {
+    let mut x = 0;
+    let mut left = offset;
+    for (font, text) in runs {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        if left <= units.len() {
+            return x + units_width(hdc, &units[..left], *font);
+        }
+        left -= units.len();
+        x += units_width(hdc, &units, *font);
+    }
+    x
+}
+
+/// The offset nearest `x`, measured from the start of the joined runs. Snaps
+/// to whichever character boundary the cursor is closer to.
+unsafe fn offset_at_x(hdc: HDC, runs: &[(HFONT, String)], x: i32) -> usize {
+    let mut acc = 0i32;
+    let mut offset = 0usize;
+    for (font, text) in runs {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        if units.is_empty() {
+            continue;
+        }
+        let width = units_width(hdc, &units, *font);
+        if x < acc + width {
+            let room = (x - acc).max(0);
+            let mut fitted: i32 = 0;
+            let mut size = SIZE::default();
+            let previous = SelectObject(hdc, HGDIOBJ(font.0));
+            let _ = GetTextExtentExPointW(
+                hdc,
+                PCWSTR(units.as_ptr()),
+                units.len() as i32,
+                room,
+                Some(&mut fitted),
+                None,
+                &mut size,
+            );
+            SelectObject(hdc, previous);
+            let mut index = fitted.clamp(0, units.len() as i32) as usize;
+            if index < units.len() {
+                let cursor = x - acc;
+                let before = units_width(hdc, &units[..index], *font);
+                let after = units_width(hdc, &units[..index + 1], *font);
+                if (cursor - before) > (after - cursor) {
+                    index += 1;
+                }
+            }
+            return offset + index.min(units.len());
+        }
+        acc += width;
+        offset += units.len();
+    }
+    offset
+}
+
+/// The word around `offset`, as a UTF-16 range. Non-word characters (spaces,
+/// punctuation) count as a word of their own, so a double click there selects
+/// just what was clicked.
+fn word_range(text: &str, offset: usize) -> (usize, usize) {
+    let mut chars: Vec<(usize, usize, char)> = Vec::new();
+    let mut unit = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        chars.push((unit, unit + len, ch));
+        unit += len;
+    }
+    if chars.is_empty() {
+        return (0, 0);
+    }
+
+    // The character under the caret; at the very end of the line, the last one.
+    let index = chars
+        .iter()
+        .position(|(_, end, _)| offset < *end)
+        .unwrap_or(chars.len() - 1);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let (start, end, ch) = chars[index];
+    if !is_word(ch) {
+        return (start, end);
+    }
+
+    let mut lo = index;
+    while lo > 0 && is_word(chars[lo - 1].2) {
+        lo -= 1;
+    }
+    let mut hi = index;
+    while hi + 1 < chars.len() && is_word(chars[hi + 1].2) {
+        hi += 1;
+    }
+    (chars[lo].0, chars[hi].1)
+}
+
+/// Puts `text` on the clipboard as CF_UNICODETEXT.
+fn copy_to_clipboard(hwnd: HWND, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+
+        let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = units.len() * size_of::<u16>();
+        if let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+            if !handle.0.is_null() {
+                let ptr = GlobalLock(handle);
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(units.as_ptr(), ptr as *mut u16, units.len());
+                    let _ = GlobalUnlock(handle);
+                }
+
+                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(handle.0))).is_err() {
+                    // The clipboard refused it, so the block is still ours.
+                    let _ = GlobalFree(Some(handle));
+                }
+            }
+        }
+
+        let _ = CloseClipboard();
+    }
+}
+
+impl State {
+    /// Maps a point in client coordinates to the text position under it. Only
+    /// text previews have positions; everything else gets `None`.
+    unsafe fn hit_test(&self, hdc: HDC, x: i32, y: i32) -> Option<DocPos> {
+        let style = match &self.content {
+            Content::Text { style, .. } => *style,
+            _ => return None,
+        };
+
+        let dpi = self.dpi();
+        let mut client = RECT::default();
+        let _ = GetClientRect(self.hwnd, &mut client);
+        let area = content_area(&client, dpi);
+        let pad = scale(TEXT_PADDING, dpi);
+
+        if style == TextStyle::Markdown {
+            let layout = self.rich.as_ref()?;
+            if layout.lines.is_empty() {
+                return None;
+            }
+
+            let mut line_top = area.top + pad - self.scroll;
+            let mut chosen = layout.lines.len() - 1;
+            for (index, line) in layout.lines.iter().enumerate() {
+                line_top += line.pad;
+                if y < line_top + line.height {
+                    chosen = index;
+                    break;
+                }
+                line_top += line.height;
+            }
+
+            let line = &layout.lines[chosen];
+            let base = style_for_kind(line.kind, &self.fonts).0;
+            let mut text_left = area.left
+                + pad
+                + line.indent
+                + match line.kind {
+                    markdown::Kind::Quote => scale(12, dpi),
+                    markdown::Kind::Code => scale(10, dpi),
+                    _ => 0,
+                };
+            if let Some(marker) = marker_for(&line.kind) {
+                text_left += measure(hdc, &marker, base) + scale(6, dpi);
+            }
+
+            let runs = vis_runs(line, &self.fonts);
+            return Some(DocPos {
+                line: chosen,
+                offset: offset_at_x(hdc, &runs, x - text_left),
+            });
+        }
+
+        let layout = self.text.as_ref()?;
+        if layout.lines.is_empty() {
+            return None;
+        }
+
+        let code = layout.style == TextStyle::Code;
+        let gutter = if code { scale(48, dpi) } else { 0 };
+        let top = area.top + pad;
+        let line_height = layout.line_height.max(1);
+        let raw = (y - top + self.scroll).div_euclid(line_height);
+        let chosen = raw.clamp(0, layout.lines.len() as i32 - 1) as usize;
+
+        let font = match layout.style {
+            TextStyle::Prose => self.fonts.body,
+            TextStyle::Code => self.fonts.mono,
+            _ => self.fonts.grid,
+        };
+        let text_left = area.left + pad + gutter;
+        let runs = vec![(font, layout.lines[chosen].text.clone())];
+        Some(DocPos {
+            line: chosen,
+            offset: offset_at_x(hdc, &runs, x - text_left),
+        })
+    }
+
+    /// Text of one laid-out line, as a reader sees it.
+    fn line_text_at(&self, index: usize) -> Option<String> {
+        let style = match &self.content {
+            Content::Text { style, .. } => *style,
+            _ => return None,
+        };
+        if style == TextStyle::Markdown {
+            let layout = self.rich.as_ref()?;
+            let line = layout.lines.get(index)?;
+            Some(line.spans.iter().map(|(_, text)| text.as_str()).collect())
+        } else {
+            Some(self.text.as_ref()?.lines.get(index)?.text.clone())
+        }
+    }
+
+    /// A double click selects the word under the cursor.
+    fn word_at(&self, pos: DocPos) -> Option<(DocPos, DocPos)> {
+        let text = self.line_text_at(pos.line)?;
+        let (lo, hi) = word_range(&text, pos.offset);
+        Some((
+            DocPos {
+                line: pos.line,
+                offset: lo,
+            },
+            DocPos {
+                line: pos.line,
+                offset: hi,
+            },
+        ))
+    }
+
+    /// A triple click selects the whole visible line.
+    fn line_at(&self, pos: DocPos) -> Option<(DocPos, DocPos)> {
+        let text = self.line_text_at(pos.line)?;
+        Some((
+            DocPos {
+                line: pos.line,
+                offset: 0,
+            },
+            DocPos {
+                line: pos.line,
+                offset: text.encode_utf16().count(),
+            },
+        ))
+    }
+
+    fn select_all(&mut self) {
+        let style = match &self.content {
+            Content::Text { style, .. } => *style,
+            _ => return,
+        };
+
+        let last = if style == TextStyle::Markdown {
+            let Some(layout) = self.rich.as_ref() else {
+                return;
+            };
+            let Some(last) = layout.lines.len().checked_sub(1) else {
+                return;
+            };
+            let total: usize = layout.lines[last]
+                .spans
+                .iter()
+                .map(|(_, text)| text.encode_utf16().count())
+                .sum();
+            (last, total)
+        } else {
+            let Some(layout) = self.text.as_ref() else {
+                return;
+            };
+            let Some(last) = layout.lines.len().checked_sub(1) else {
+                return;
+            };
+            (last, layout.lines[last].text.encode_utf16().count())
+        };
+
+        self.selection = Some(Selection {
+            anchor: DocPos { line: 0, offset: 0 },
+            focus: DocPos {
+                line: last.0,
+                offset: last.1,
+            },
+            dragging: false,
+        });
+    }
+
+    /// Rebuilds the selected text. Lines cut by the wrapper from the same
+    /// source line are stitched back together - with the space the wrapper
+    /// ate, if it ate one - and everything else keeps a newline between lines.
+    fn selection_text(&self, start: DocPos, end: DocPos) -> Option<String> {
+        let style = match &self.content {
+            Content::Text { style, .. } => *style,
+            _ => return None,
+        };
+
+        let mut pieces: Vec<(Vec<u16>, usize, bool)> = Vec::new();
+        if style == TextStyle::Markdown {
+            let layout = self.rich.as_ref()?;
+            for index in start.line..=end.line {
+                let line = layout.lines.get(index)?;
+                let mut units: Vec<u16> = Vec::new();
+                for (_, text) in &line.spans {
+                    units.extend(text.encode_utf16());
+                }
+                let lo = if index == start.line { start.offset } else { 0 }.min(units.len());
+                let hi = if index == end.line {
+                    end.offset
+                } else {
+                    units.len()
+                }
+                .min(units.len());
+                pieces.push((units[lo..hi].to_vec(), line.source_line, line.space_before));
+            }
+        } else {
+            let layout = self.text.as_ref()?;
+            for index in start.line..=end.line {
+                let line = layout.lines.get(index)?;
+                let units: Vec<u16> = line.text.encode_utf16().collect();
+                let lo = if index == start.line { start.offset } else { 0 }.min(units.len());
+                let hi = if index == end.line {
+                    end.offset
+                } else {
+                    units.len()
+                }
+                .min(units.len());
+                pieces.push((units[lo..hi].to_vec(), line.source_line, line.space_before));
+            }
+        }
+
+        let mut out = String::new();
+        let mut previous: Option<usize> = None;
+        for (units, source_line, space_before) in pieces {
+            if let Some(prev) = previous {
+                if prev == source_line {
+                    if space_before {
+                        out.push(' ');
+                    }
+                } else {
+                    out.push('\n');
+                }
+            }
+            out.push_str(&String::from_utf16_lossy(&units));
+            previous = Some(source_line);
+        }
+        Some(out)
+    }
+
+    fn copy_selection(&mut self) {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        if selection.is_empty() {
+            return;
+        }
+        let (start, end) = selection.ordered();
+        if let Some(text) = self.selection_text(start, end) {
+            if !text.is_empty() {
+                copy_to_clipboard(self.hwnd, &text);
+                crate::log::write(&format!("已复制选中内容（{} 字符）", text.chars().count()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2890,5 +3569,32 @@ mod tests {
         let (width, height) = (1350, 990);
         assert_eq!((span_w - width) / 2, 605);
         assert_eq!((span_h - height) / 2, 225);
+    }
+
+    #[test]
+    fn word_range_takes_the_whole_latin_word() {
+        let text = "let total = count_1 + 2;";
+        let at = text.find("total").unwrap();
+        assert_eq!(word_range(text, at + 2), (at, at + 5));
+        let at = text.find("count_1").unwrap();
+        assert_eq!(word_range(text, at), (at, at + 7));
+    }
+
+    #[test]
+    fn word_range_treats_cjk_runs_as_words() {
+        let text = "这是中文，后面还有";
+        assert_eq!(word_range(text, 1), (0, 4));
+        // The fullwidth comma is punctuation, so it is a word of its own.
+        assert_eq!(word_range(text, 4), (4, 5));
+    }
+
+    #[test]
+    fn word_range_handles_the_edges_and_empty_text() {
+        assert_eq!(word_range("", 0), (0, 0));
+        assert_eq!(word_range("hi there", 100), (3, 8));
+        assert_eq!(word_range("  word", 0), (0, 1));
+        // Astral characters take two UTF-16 units.
+        let text = "a😀b";
+        assert_eq!(word_range(text, 1), (1, 3));
     }
 }
