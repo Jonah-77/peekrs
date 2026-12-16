@@ -5,7 +5,7 @@
 //! pictures and plain text.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What the window is going to show.
 pub enum Rendered {
@@ -32,6 +32,9 @@ pub enum Rendered {
         /// Zero based index of the page that was rendered.
         page: usize,
         pages: usize,
+        /// The PDF file the page came from: the original `.pdf`, or the cached
+        /// conversion result for an Office document. Turning pages reads this.
+        source: PathBuf,
     },
     /// A short explanation instead of a preview.
     Message(String),
@@ -43,13 +46,16 @@ const MAX_FOLDER_ENTRIES: usize = 40;
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 80 * 1024 * 1024;
 
-/// Tries folders, then PDFs, then pictures, then text; `None` means "nothing to
-/// show".
+/// Tries folders, then PDFs, then Office documents, then pictures, then text;
+/// `None` means "nothing to show".
 pub fn builtin(path: &Path) -> Option<Rendered> {
     if let Some(rendered) = try_folder(path) {
         return Some(rendered);
     }
     if let Some(rendered) = crate::pdf::preview(path, 0) {
+        return Some(rendered);
+    }
+    if let Some(rendered) = crate::office::preview(path, 0) {
         return Some(rendered);
     }
     if let Some(rendered) = try_image(path) {

@@ -263,6 +263,9 @@ struct State {
     /// When the current image is a rendered PDF page: which page (zero based)
     /// and how many the document has.
     pdf: Option<(usize, usize)>,
+    /// The PDF file the pages are rendered from: the previewed `.pdf` itself,
+    /// or the cached conversion of an Office document.
+    pdf_source: Option<PathBuf>,
     /// Last left click: when, where, and how many in a row - double and triple
     /// clicks are counted here because the window class does not ask Windows
     /// for `WM_LBUTTONDBLCLK`.
@@ -293,6 +296,7 @@ impl Default for State {
             dragging: None,
             selection: None,
             pdf: None,
+            pdf_source: None,
             last_click: None,
             title: String::new(),
             meta: String::new(),
@@ -470,6 +474,7 @@ impl State {
         self.dragging = None;
         self.selection = None;
         self.pdf = None;
+        self.pdf_source = None;
         self.path = Some(path.clone());
         self.present();
 
@@ -523,6 +528,7 @@ impl State {
         self.scroll = 0;
         self.selection = None;
         self.pdf = None;
+        self.pdf_source = None;
 
         self.content = match rendered {
             Rendered::Image {
@@ -540,8 +546,10 @@ impl State {
                 height,
                 page,
                 pages,
+                source,
             } => {
                 self.pdf = Some((page, pages));
+                self.pdf_source = Some(source);
                 Content::Image {
                     bgra,
                     width,
@@ -593,6 +601,7 @@ impl State {
         self.dragging = None;
         self.selection = None;
         self.pdf = None;
+        self.pdf_source = None;
         self.last_click = None;
         self.scroll = 0;
         self.path = None;
@@ -687,7 +696,7 @@ impl State {
         let Some((page, pages)) = self.pdf else {
             return;
         };
-        let Some(path) = self.path.clone() else {
+        let Some(source) = self.pdf_source.clone() else {
             return;
         };
 
@@ -702,7 +711,7 @@ impl State {
         let window = self.hwnd.0 as isize;
 
         std::thread::spawn(move || {
-            let rendered = match crate::pdf::render_page(&path, target) {
+            let rendered = match crate::pdf::render_page(&source, target) {
                 Ok(page) => {
                     crate::log::write(&format!(
                         "PDF 翻页：第 {} 页 {}x{} {} 字节",
@@ -717,6 +726,7 @@ impl State {
                         height: page.height,
                         page: page.page,
                         pages: page.pages,
+                        source,
                     }
                 }
                 Err(message) => {

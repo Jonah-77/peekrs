@@ -101,6 +101,7 @@ pub fn preview(path: &Path, index: usize) -> Option<Rendered> {
             height: page.height,
             page: page.page,
             pages: page.pages,
+            source: path.to_path_buf(),
         },
         Err(message) => Rendered::Message(message),
     })
