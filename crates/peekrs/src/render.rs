@@ -47,7 +47,21 @@ pub enum Rendered {
 const MAX_FOLDER_ENTRIES: usize = 40;
 
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_IMAGE_PIXELS: u64 = 80 * 1024 * 1024;
+/// Preview budget for a decoded picture, in pixels. The window keeps a tight
+/// BGRA copy (4 bytes per pixel), so 40 MP caps the on-screen bitmap around
+/// 160 MB; a phone photo is typically 12-24 MP and still fits comfortably.
+pub const MAX_IMAGE_PIXELS: u64 = 40 * 1024 * 1024;
+/// Ceiling for all allocations a decoder may make while unpacking one file
+/// (output buffer plus codec scratch space such as PNG row buffers).
+const MAX_IMAGE_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Whether a picture of this size fits the preview memory budget. Shared with
+/// the plugin host so a plugin cannot hand back a bigger bitmap either.
+pub fn image_fits_budget(width: u64, height: u64) -> bool {
+    width
+        .checked_mul(height)
+        .is_some_and(|pixels| pixels <= MAX_IMAGE_PIXELS)
+}
 
 /// Tries folders, then PDFs, then Office documents, then pictures, then text;
 /// `None` means "nothing to show".
@@ -106,25 +120,45 @@ fn try_image(path: &Path) -> Option<Rendered> {
         .ok()?;
     let (width, height) = reader.into_dimensions().ok()?;
 
-    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+    if !image_fits_budget(u64::from(width), u64::from(height)) {
+        let megapixels = f64::from(width) * f64::from(height) / (1024.0 * 1024.0);
+        let limit = MAX_IMAGE_PIXELS as f64 / (1024.0 * 1024.0);
         return Some(Rendered::Message(format!(
-            "图片尺寸过大（{width} × {height}），暂不预览。"
+            "图片太大（{width} × {height}，约 {megapixels:.1} 百万像素），超过了 {limit:.0} 百万像素的预览内存预算。"
         )));
     }
 
-    let decoded = image::ImageReader::open(path)
+    let mut reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
-        .ok()?
-        .decode()
         .ok()?;
-    let rgba = decoded.to_rgba8();
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(65_535);
+    limits.max_image_height = Some(65_535);
+    limits.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+    reader.limits(limits);
+    let decoded = match reader.decode() {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            return Some(Rendered::Message(format!(
+                "图片解码失败或超出了内存预算：{error}"
+            )));
+        }
+    };
+    // `into_rgba8` moves the buffer when the decoder already produced RGBA,
+    // avoiding a full second copy of a large photo.
+    let rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
 
     let mut bgra = rgba.into_raw();
     for pixel in bgra.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
+
+    crate::log::write(&format!(
+        "图片预览：{width}x{height}，位图约 {} MB",
+        bgra.len() / (1024 * 1024)
+    ));
 
     Some(Rendered::Image {
         bgra,
@@ -233,6 +267,16 @@ mod tests {
         assert!(!looks_binary("款号,数量\n17618,120\n".as_bytes()));
         assert!(!looks_binary("# 标题\n\n- 列表项\n".as_bytes()));
         assert!(!looks_binary(b"{\"name\":\"peekrs\"}"));
+    }
+
+    #[test]
+    fn image_budget_accepts_phone_photos_and_rejects_giant_pictures() {
+        assert!(image_fits_budget(4032, 3024)); // 12 MP phone photo
+        assert!(image_fits_budget(8192, 4096)); // 32 MP high-end camera
+        assert!(image_fits_budget(4096, 10240)); // exactly 40 MP
+        assert!(!image_fits_budget(4097, 10240));
+        assert!(!image_fits_budget(20_000, 20_000)); // 400 MP panorama
+        assert!(!image_fits_budget(u64::MAX, 2)); // would overflow
     }
 
     #[test]

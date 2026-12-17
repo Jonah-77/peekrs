@@ -22,6 +22,10 @@ use crate::render::Rendered;
 /// 4K screen at fit zoom, small enough to decode in a few dozen milliseconds.
 const LONGEST_SIDE: f32 = 2400.0;
 
+/// Largest PDF document handed to pdfium. The whole file is loaded into memory
+/// for rendering, so this keeps one preview from reserving hundreds of MB.
+const MAX_PDF_BYTES: u64 = 256 * 1024 * 1024;
+
 /// A rendered page: tightly packed BGRA8, top-down, plus where it sits in the
 /// document.
 pub struct PdfPage {
@@ -111,6 +115,17 @@ pub fn preview(path: &Path, index: usize) -> Option<Rendered> {
 /// says which index was actually rendered.
 pub fn render_page(path: &Path, index: usize) -> Result<PdfPage, String> {
     let api = api()?;
+    // pdfium wants the whole document in memory, so an oversized file is
+    // refused from its metadata before a single byte is read.
+    if let Ok(metadata) = std::fs::metadata(path) {
+        if metadata.len() > MAX_PDF_BYTES {
+            let megabytes = metadata.len() as f64 / (1024.0 * 1024.0);
+            return Err(format!(
+                "PDF 文件太大（约 {megabytes:.0} MB），超过了 {} MB 的预览内存预算。",
+                MAX_PDF_BYTES / (1024 * 1024)
+            ));
+        }
+    }
     let bytes = std::fs::read(path).map_err(|error| format!("读取 PDF 失败：{error}"))?;
     if bytes.len() > i32::MAX as usize {
         return Err("PDF 文件过大".to_string());
@@ -185,8 +200,10 @@ pub fn render_page(path: &Path, index: usize) -> Result<PdfPage, String> {
 }
 
 /// Pixel size of a page given its size in points: the longer side is fixed at
-/// `LONGEST_SIDE`, clamped so a tiny page is not blown up past 4x and a giant
-/// one is not shrunk past legibility.
+/// `LONGEST_SIDE`. A tiny page is enlarged at most 4x; a giant page is always
+/// shrunk so the longer side stays at the cap. There is deliberately no lower
+/// clamp on the scale: a poster-sized page must not sneak past the budget and
+/// reserve gigabytes of bitmap.
 fn render_size(page_w: f32, page_h: f32) -> (i32, i32) {
     let w = if page_w.is_finite() && page_w > 0.0 {
         page_w
@@ -198,11 +215,9 @@ fn render_size(page_w: f32, page_h: f32) -> (i32, i32) {
     } else {
         842.0
     };
-    let scale = (LONGEST_SIDE / w.max(h)).clamp(0.25, 4.0);
-    (
-        (w * scale).round().max(1.0) as i32,
-        (h * scale).round().max(1.0) as i32,
-    )
+    let scale = (LONGEST_SIDE / w.max(h)).min(4.0);
+    let side = |value: f32| (value * scale).round().clamp(1.0, LONGEST_SIDE) as i32;
+    (side(w), side(h))
 }
 
 fn describe_error(code: u32) -> String {
@@ -321,5 +336,15 @@ mod tests {
         );
         let (w, h) = render_size(10.0, 20.0);
         assert_eq!((w, h), (40, 80));
+    }
+
+    #[test]
+    fn giant_pages_stay_inside_the_pixel_budget() {
+        let (w, h) = render_size(100_000.0, 100_000.0);
+        assert_eq!((w, h), (2400, 2400));
+        let (w, h) = render_size(2000.0, 200_000.0);
+        assert_eq!(h, 2400);
+        assert_eq!(w, 24);
+        assert!(w as u64 * h as u64 <= 2400 * 2400);
     }
 }

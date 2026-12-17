@@ -257,13 +257,63 @@ impl Plugin {
     }
 }
 
+/// Upper bound for a bitmap a plugin hands back. Same order of magnitude as
+/// the built-in picture budget; a plugin should scale its output to the screen
+/// instead of allocating a full-size copy of the source.
+const MAX_PLUGIN_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Checks an image result's geometry before the host copies any pixels.
+/// Returns the number of bytes the pixel buffer occupies.
+fn plugin_image_bytes(width: i32, height: i32, stride: i32) -> Result<usize, &'static str> {
+    if width <= 0 || height <= 0 || stride <= 0 {
+        return Err("插件返回的图片尺寸无效。");
+    }
+    let Some(row) = width.checked_mul(4) else {
+        return Err("插件返回的图片尺寸无效。");
+    };
+    if stride < row {
+        return Err("插件返回的图片行跨度无效。");
+    }
+    let (width, height, stride) = (width as u64, height as u64, stride as u64);
+    if !crate::render::image_fits_budget(width, height) {
+        return Err("插件返回的图片超出预览内存预算。");
+    }
+    let Some(bytes) = stride.checked_mul(height) else {
+        return Err("插件返回的图片超出预览内存预算。");
+    };
+    if bytes > MAX_PLUGIN_IMAGE_BYTES {
+        return Err("插件返回的图片超出预览内存预算。");
+    }
+    Ok(bytes as usize)
+}
+
+/// Copies plugin pixels into a tightly packed buffer, dropping any padding
+/// between rows so the rest of the window can assume `width * 4` per row.
+fn copy_plugin_pixels(raw: Vec<u8>, width: i32, height: i32, stride: i32) -> Vec<u8> {
+    let row = width as usize * 4;
+    let stride = stride as usize;
+    if stride == row {
+        return raw;
+    }
+    let mut tight = Vec::with_capacity(row * height as usize);
+    for y in 0..height as usize {
+        let start = y * stride;
+        tight.extend_from_slice(&raw[start..start + row]);
+    }
+    tight
+}
+
 fn convert(result: &PreviewResult) -> Option<Rendered> {
     match result.kind {
         kind::IMAGE if result.width > 0 && result.height > 0 && result.stride > 0 => {
-            let bgra = result.pixels_copy();
-            if bgra.is_empty() {
+            if let Err(message) = plugin_image_bytes(result.width, result.height, result.stride) {
+                return Some(Rendered::Message(message.to_string()));
+            }
+            let raw = result.pixels_copy();
+            if raw.is_empty() {
                 return None;
             }
+            let bgra = copy_plugin_pixels(raw, result.width, result.height, result.stride);
             Some(Rendered::Image {
                 bgra,
                 width: result.width,
@@ -276,5 +326,46 @@ fn convert(result: &PreviewResult) -> Option<Rendered> {
             .error_string()
             .map(Rendered::Message)
             .filter(|_| !result.error.is_null()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_normal_plugin_bitmaps() {
+        assert_eq!(
+            plugin_image_bytes(640, 480, 640 * 4).unwrap(),
+            640 * 480 * 4
+        );
+        // Rows padded to a 4-byte boundary are fine as long as stride >= width*4.
+        assert_eq!(plugin_image_bytes(100, 50, 400).unwrap(), 20_000);
+        assert!(plugin_image_bytes(4096, 10240, 4096 * 4).is_ok()); // exactly 40 MP
+    }
+
+    #[test]
+    fn rejects_oversized_or_malformed_plugin_bitmaps() {
+        assert!(plugin_image_bytes(0, 100, 400).is_err());
+        assert!(plugin_image_bytes(100, 100, 399).is_err());
+        let huge = plugin_image_bytes(20_000, 20_000, 80_000);
+        assert_eq!(huge.unwrap_err(), "插件返回的图片超出预览内存预算。");
+        assert!(plugin_image_bytes(i32::MAX, i32::MAX, i32::MAX).is_err());
+    }
+
+    #[test]
+    fn repacks_padded_rows_tightly() {
+        // Two rows of two BGRA pixels with 4 bytes of padding after each row.
+        let raw: Vec<u8> = (0..24).collect();
+        let tight = copy_plugin_pixels(raw, 2, 2, 12);
+        assert_eq!(
+            tight,
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19]
+        );
+        let tight_input = vec![9u8; 16];
+        assert_eq!(
+            copy_plugin_pixels(tight_input.clone(), 2, 2, 8),
+            tight_input
+        );
     }
 }

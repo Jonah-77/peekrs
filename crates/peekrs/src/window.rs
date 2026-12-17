@@ -99,6 +99,9 @@ static HOST: Mutex<Option<Host>> = Mutex::new(None);
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
 static PENDING: Mutex<Option<(u64, Rendered, bool)>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+/// Generation of the preview that should own the screen right now. Worker
+/// threads read it to drop work for a preview the user has already left.
+static CURRENT_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// HWND of the child window plugins put their own windows into.
 static CONTENT_HOST: AtomicIsize = AtomicIsize::new(0);
 /// HWND of the preview window, readable from worker threads (the per-window
@@ -765,8 +768,16 @@ impl State {
         }
     }
 
+    /// Starts a new generation: everything older is stale from this moment on.
+    fn bump_generation(&mut self) -> u64 {
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        CURRENT_GENERATION.store(generation, Ordering::SeqCst);
+        self.generation = generation;
+        generation
+    }
+
     fn begin(&mut self, path: PathBuf) {
-        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        self.bump_generation();
         // Whatever plugin window was on screen belongs to the preview we are
         // leaving; tell the plugin to tear it down.
         self.drop_child();
@@ -832,16 +843,13 @@ impl State {
         }
 
         std::thread::spawn(move || {
-            let (rendered, from_plugin) = render_file(&path, parent, content_w, content_h);
-            *PENDING.lock().unwrap_or_else(|error| error.into_inner()) =
-                Some((generation, rendered, from_plugin));
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(window as *mut c_void)),
-                    MSG_RENDERED,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+            if !is_current(generation) {
+                return;
+            }
+            if let Some((rendered, from_plugin)) =
+                render_file(&path, parent, content_w, content_h, generation)
+            {
+                deliver(generation, window, rendered, from_plugin);
             }
         });
     }
@@ -974,7 +982,7 @@ impl State {
         self.last_click = None;
         self.scroll = 0;
         self.path = None;
-        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        self.bump_generation();
         self.activated_at = None;
     }
 
@@ -1075,11 +1083,13 @@ impl State {
         }
         let target = target as usize;
 
-        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
-        let generation = self.generation;
+        let generation = self.bump_generation();
         let window = self.hwnd.0 as isize;
 
         std::thread::spawn(move || {
+            if !is_current(generation) {
+                return;
+            }
             let rendered = match crate::pdf::render_page(&source, target) {
                 Ok(page) => {
                     crate::log::write(&format!(
@@ -1103,16 +1113,7 @@ impl State {
                     Rendered::Message(message)
                 }
             };
-            *PENDING.lock().unwrap_or_else(|error| error.into_inner()) =
-                Some((generation, rendered, false));
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(window as *mut c_void)),
-                    MSG_RENDERED,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+            deliver(generation, window, rendered, false);
         });
     }
 
@@ -1587,10 +1588,16 @@ fn render_file(
     parent: isize,
     content_width: i32,
     content_height: i32,
-) -> (Rendered, bool) {
+    generation: u64,
+) -> Option<(Rendered, bool)> {
     let _guard = RENDER_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    // Waiting behind another render can outlive the preview that asked for it.
+    // Leave before doing any work for a file the user has already moved past.
+    if !is_current(generation) {
+        return None;
+    }
 
     let from_plugin = catch_unwind(AssertUnwindSafe(|| {
         let host = HOST.lock().unwrap_or_else(|error| error.into_inner());
@@ -1613,7 +1620,11 @@ fn render_file(
     });
 
     if let Some(rendered) = from_plugin {
-        return (rendered, true);
+        return Some((rendered, true));
+    }
+
+    if !is_current(generation) {
+        return None;
     }
 
     let rendered = catch_unwind(AssertUnwindSafe(|| crate::render::builtin(path)))
@@ -1622,7 +1633,50 @@ fn render_file(
             Rendered::Message(format!("没有可以预览这个文件的方式：{}", path.display()))
         });
 
-    (rendered, false)
+    Some((rendered, false))
+}
+
+/// True while `generation` is still the preview the user wants to see.
+fn is_current(generation: u64) -> bool {
+    CURRENT_GENERATION.load(Ordering::SeqCst) == generation
+}
+
+/// Hands a finished render to the UI thread. Results for a preview that has
+/// already been replaced or closed are dropped on the spot: holding a huge
+/// bitmap around just to have the UI throw it away wastes the whole budget.
+fn deliver(generation: u64, window: isize, rendered: Rendered, from_plugin: bool) {
+    if !is_current(generation) {
+        release_result(rendered);
+        return;
+    }
+    {
+        let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+        // Never let a slow older worker overwrite a newer result that is
+        // already waiting for the UI thread.
+        if pending
+            .as_ref()
+            .is_some_and(|(waiting, _, _)| *waiting > generation)
+        {
+            drop(pending);
+            release_result(rendered);
+            return;
+        }
+        *pending = Some((generation, rendered, from_plugin));
+    }
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(window as *mut c_void)),
+            MSG_RENDERED,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+fn release_result(rendered: Rendered) {
+    if let Rendered::Hwnd { hwnd } = rendered {
+        crate::host::release_window(hwnd);
+    }
 }
 
 /// Previous/next file in the same folder, in case-insensitive name order.
