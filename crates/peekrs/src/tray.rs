@@ -154,7 +154,7 @@ fn show_menu(window: HWND) {
         let about_label = wide(&format!("关于 peekrs {}", env!("CARGO_PKG_VERSION")));
 
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, PCWSTR(about_label.as_ptr()));
-        let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("检查更新…"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("检查并安装更新…"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("设置…"));
 
         // Theme picker: radio items rather than a checkbox, because the three

@@ -16,6 +16,7 @@ path = "src/main.rs"
 peekrs-abi.workspace = true
 libloading.workspace = true
 image.workspace = true
+zip.workspace = true
 windows.workspace = true
 
 [build-dependencies]

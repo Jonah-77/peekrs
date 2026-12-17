@@ -101,6 +101,9 @@ static PENDING: Mutex<Option<(u64, Rendered, bool)>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// HWND of the child window plugins put their own windows into.
 static CONTENT_HOST: AtomicIsize = AtomicIsize::new(0);
+/// HWND of the preview window, readable from worker threads (the per-window
+/// state below is thread-local and only valid on the UI thread).
+static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// HWND of the find input box (an `EDIT` child of the preview window).
 static FIND_EDIT: AtomicIsize = AtomicIsize::new(0);
 /// The edit control's original window procedure, before subclassing.
@@ -585,6 +588,7 @@ pub fn init(host: Host) -> Result<(), String> {
         STATE.with(|state| {
             if let Ok(mut state) = state.try_borrow_mut() {
                 state.hwnd = hwnd;
+                MAIN_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
             }
         });
         crate::tray::add(hwnd, icon);
@@ -595,6 +599,22 @@ pub fn init(host: Host) -> Result<(), String> {
 
 pub fn hwnd() -> HWND {
     with_state(|state| state.hwnd).unwrap_or_default()
+}
+
+/// Asks the UI thread to run the normal quit path (tray icon cleanup included).
+/// Safe to call from a worker thread, unlike [`hwnd`].
+pub fn request_quit() {
+    let window = HWND(MAIN_WINDOW.load(Ordering::SeqCst) as *mut c_void);
+    if !window.0.is_null() {
+        unsafe {
+            let _ = PostMessageW(
+                Some(window),
+                WM_COMMAND,
+                WPARAM(crate::tray::ID_QUIT),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 /// The host-owned container plugins parent their windows to.
