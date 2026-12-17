@@ -84,7 +84,11 @@ fn try_folder(path: &Path) -> Option<Rendered> {
         })
         .collect();
 
-    all.sort_by_key(|(name, is_dir)| (!*is_dir, name.to_lowercase()));
+    all.sort_by(|(left, left_dir), (right, right_dir)| {
+        right_dir
+            .cmp(left_dir)
+            .then_with(|| crate::sort::natural_cmp(left, right))
+    });
 
     let total = all.len();
     all.truncate(MAX_FOLDER_ENTRIES);

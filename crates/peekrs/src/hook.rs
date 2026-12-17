@@ -49,6 +49,26 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let trigger = crate::config::trigger_vk();
 
                 if crate::window::is_visible() {
+                    let find_active = crate::window::find_active();
+                    // While the find bar is open the keyboard belongs to its
+                    // input box: Esc closes the bar, and letters / digits /
+                    // space are typed instead of closing or stepping the
+                    // preview. Arrows move the caret, not the file.
+                    if find_active {
+                        if key == VK_ESCAPE.0 {
+                            let _ = PostMessageW(
+                                Some(window),
+                                crate::window::MSG_FIND_CLOSE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                            return LRESULT(1);
+                        }
+                        if crate::window::find_edit_focused() {
+                            return CallNextHookEx(None, code, wparam, lparam);
+                        }
+                    }
+
                     // While a preview is up, the trigger key and escape close it -
                     // even if the window never managed to take the foreground -
                     // and the arrows walk through the folder unless the user

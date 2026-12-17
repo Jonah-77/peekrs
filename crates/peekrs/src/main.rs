@@ -30,6 +30,7 @@ mod pdf;
 mod render;
 mod selection;
 mod settings;
+mod sort;
 mod theme;
 mod tray;
 mod update;

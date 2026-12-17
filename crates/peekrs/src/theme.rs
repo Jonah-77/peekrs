@@ -58,6 +58,9 @@ pub struct Palette {
     pub code_bg: COLORREF,
     /// Backdrop of selected text.
     pub selection: COLORREF,
+    /// Backdrop of a find match; `find_current` marks the match being visited.
+    pub find_match: COLORREF,
+    pub find_current: COLORREF,
 }
 
 const DARK: Palette = Palette {
@@ -70,6 +73,8 @@ const DARK: Palette = Palette {
     rule: rgb(52, 57, 62),
     code_bg: rgb(24, 27, 31),
     selection: rgb(45, 88, 93),
+    find_match: rgb(92, 78, 36),
+    find_current: rgb(176, 122, 30),
 };
 
 const LIGHT: Palette = Palette {
@@ -82,6 +87,8 @@ const LIGHT: Palette = Palette {
     rule: rgb(222, 226, 231),
     code_bg: rgb(240, 243, 246),
     selection: rgb(191, 225, 233),
+    find_match: rgb(255, 235, 150),
+    find_current: rgb(255, 190, 70),
 };
 
 /// 0 = dark, 1 = light. Only the resolved palette is shared; the user's choice

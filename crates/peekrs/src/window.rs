@@ -12,7 +12,7 @@
 //! bar responsive when a plugin has to start Word, and it means a plugin that
 //! panics costs one preview instead of the whole process.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -32,12 +32,12 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetMonitorInfoW, GetStockObject, GetTextExtentExPointW, GetTextExtentPoint32W, GetTextMetricsW,
     IntersectClipRect, InvalidateRect, MonitorFromPoint, RedrawWindow, ReleaseDC, RestoreDC,
-    SaveDC, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO,
-    BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HALFTONE, HDC, HFONT, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
-    SRCCOPY, TEXTMETRICW, TRANSPARENT,
+    SaveDC, SelectObject, SetBkColor, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
+    BITMAPINFO, BITMAPINFOHEADER, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HALFTONE,
+    HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RDW_ERASE,
+    RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -47,18 +47,20 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_A, VK_BACK, VK_C, VK_CONTROL,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetForegroundWindow, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadCursorW,
+    LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE,
+    ES_AUTOHSCROLL, GWLP_WNDPROC, HMENU, HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::host::Host;
@@ -74,6 +76,17 @@ pub const MSG_CLOSE: u32 = WM_APP + 2;
 pub const MSG_NAV: u32 = WM_APP + 3;
 /// Posted by the render worker when a result is waiting in `PENDING`.
 pub const MSG_RENDERED: u32 = WM_APP + 4;
+/// Open (or refocus) the find bar; posted by the hook and Ctrl+F in the box.
+pub const MSG_FIND_OPEN: u32 = WM_APP + 5;
+/// Close the find bar but keep the preview; posted by the hook or the box.
+pub const MSG_FIND_CLOSE: u32 = WM_APP + 6;
+/// Go to the next (`+1`) or previous (`-1`) match.
+pub const MSG_FIND_STEP: u32 = WM_APP + 7;
+
+/// Control id of the find input box.
+const ID_FIND_EDIT: usize = 2001;
+/// Height of the find bar, logical pixels.
+const FIND_BAR_HEIGHT: i32 = 46;
 
 /// How long a preview must have owned the foreground before losing it counts as
 /// "the user clicked away" rather than "the window never got the focus".
@@ -88,6 +101,111 @@ static PENDING: Mutex<Option<(u64, Rendered, bool)>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// HWND of the child window plugins put their own windows into.
 static CONTENT_HOST: AtomicIsize = AtomicIsize::new(0);
+/// HWND of the find input box (an `EDIT` child of the preview window).
+static FIND_EDIT: AtomicIsize = AtomicIsize::new(0);
+/// The edit control's original window procedure, before subclassing.
+static FIND_EDIT_OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// The find input box, or a null handle before `init` created it.
+fn find_edit() -> HWND {
+    HWND(FIND_EDIT.load(Ordering::SeqCst) as *mut c_void)
+}
+
+fn edit_text(hwnd: HWND) -> String {
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    let length = unsafe { GetWindowTextLengthW(hwnd) };
+    if length <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; length as usize + 1];
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
+}
+
+/// Subclass of the find box: Esc closes the bar, Enter steps through matches,
+/// Ctrl+F refocuses the box - instead of an `EDIT` control simply beeping.
+unsafe extern "system" fn find_edit_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_KEYDOWN {
+        let key = wparam.0 as u16;
+        let main = hwnd();
+        if key == VK_ESCAPE.0 {
+            let _ = PostMessageW(Some(main), MSG_FIND_CLOSE, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+        if key == VK_RETURN.0 {
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            let delta: isize = if shift { -1 } else { 1 };
+            let _ = PostMessageW(Some(main), MSG_FIND_STEP, WPARAM(delta as usize), LPARAM(0));
+            return LRESULT(0);
+        }
+        if key == VK_F.0 && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+            let _ = PostMessageW(Some(main), MSG_FIND_OPEN, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+    }
+
+    let old = FIND_EDIT_OLD_PROC.load(Ordering::SeqCst);
+    if old != 0 {
+        let previous: windows::Win32::UI::WindowsAndMessaging::WNDPROC = std::mem::transmute(old);
+        return CallWindowProcW(previous, window, message, wparam, lparam);
+    }
+    DefWindowProcW(window, message, wparam, lparam)
+}
+
+thread_local! {
+    /// Background brush handed to the edit control for `WM_CTLCOLOREDIT`,
+    /// rebuilt when the theme changes.
+    static EDIT_BRUSH: Cell<(u32, isize)> = const { Cell::new((0, 0)) };
+}
+
+/// Finds the first match of `query` (already lower-cased) inside one laid-out
+/// line and appends UTF-16 ranges in that line's own coordinates.
+fn collect_matches(text: &str, query: &[char], line: usize, out: &mut Vec<FindMatch>) {
+    if query.is_empty() {
+        return;
+    }
+    // Folded sequence with each folded character remembering which UTF-16
+    // unit range of the original it came from: `İ` lower-cases to two chars,
+    // and offsets in the document stay UTF-16.
+    let mut folded: Vec<(char, usize, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for ch in text.chars() {
+        let width = ch.len_utf16();
+        for lower in ch.to_lowercase() {
+            folded.push((lower, offset, offset + width));
+        }
+        offset += width;
+    }
+
+    if folded.len() < query.len() {
+        return;
+    }
+
+    let mut index = 0;
+    while index + query.len() <= folded.len() {
+        let hit = folded[index..index + query.len()]
+            .iter()
+            .zip(query)
+            .all(|((folded_char, _, _), wanted)| folded_char == wanted);
+        if hit {
+            out.push(FindMatch {
+                line,
+                start: folded[index].1,
+                end: folded[index + query.len() - 1].2,
+            });
+            index += query.len();
+        } else {
+            index += 1;
+        }
+    }
+}
 
 /// How a text preview is laid out.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,6 +356,31 @@ impl Selection {
     }
 }
 
+/// One occurrence found by the find bar: a visual line plus a UTF-16 range in
+/// that line's text (the same coordinates the selection uses).
+#[derive(Clone, Copy, Debug)]
+struct FindMatch {
+    line: usize,
+    start: usize,
+    end: usize,
+}
+
+/// State of the find bar while it is open.
+#[derive(Default)]
+struct FindState {
+    query: String,
+    matches: Vec<FindMatch>,
+    /// Index into `matches` of the match currently highlighted as "current".
+    current: usize,
+}
+
+/// What the text painters need to draw match backdrops.
+#[derive(Clone, Copy)]
+struct FindMarks<'a> {
+    matches: &'a [FindMatch],
+    current: usize,
+}
+
 struct State {
     hwnd: HWND,
     fonts: Fonts,
@@ -274,6 +417,8 @@ struct State {
     /// Child window a plugin created for this preview; released through the
     /// plugin when the preview closes or is replaced.
     child: Option<isize>,
+    /// Find bar (text previews only). `None` means the bar is closed.
+    find: Option<FindState>,
     /// Last left click: when, where, and how many in a row - double and triple
     /// clicks are counted here because the window class does not ask Windows
     /// for `WM_LBUTTONDBLCLK`.
@@ -306,6 +451,7 @@ impl Default for State {
             pdf: None,
             pdf_source: None,
             child: None,
+            find: None,
             last_click: None,
             title: String::new(),
             meta: String::new(),
@@ -408,6 +554,34 @@ pub fn init(host: Host) -> Result<(), String> {
         .map_err(|error| format!("创建内容容器失败：{error}"))?;
         CONTENT_HOST.store(container.0 as isize, Ordering::SeqCst);
 
+        // The find box: a real EDIT control so typing, caret movement and IME
+        // composition all come from Windows instead of being re-invented.
+        let find_edit = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD
+                | windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE
+                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            0,
+            0,
+            10,
+            10,
+            Some(hwnd),
+            Some(HMENU(ID_FIND_EDIT as *mut c_void)),
+            Some(instance),
+            None,
+        )
+        .map_err(|error| format!("创建查找框失败：{error}"))?;
+        let _ = ShowWindow(find_edit, SW_HIDE);
+        FIND_EDIT.store(find_edit.0 as isize, Ordering::SeqCst);
+        let previous = SetWindowLongPtrW(
+            find_edit,
+            GWLP_WNDPROC,
+            find_edit_proc as *const () as usize as isize,
+        );
+        FIND_EDIT_OLD_PROC.store(previous, Ordering::SeqCst);
+
         STATE.with(|state| {
             if let Ok(mut state) = state.try_borrow_mut() {
                 state.hwnd = hwnd;
@@ -497,6 +671,20 @@ pub fn is_visible() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the find bar is open: the hook then leaves Esc, arrows and the
+/// trigger key to the box instead of closing or stepping the preview.
+pub fn find_active() -> bool {
+    with_state(|state| state.find.is_some()).unwrap_or(false)
+}
+
+/// Whether the find input box currently holds keyboard focus. The hook only
+/// hands keys to the box when it is really focused, so clicking back into the
+/// preview restores normal space / arrow behavior.
+pub fn find_edit_focused() -> bool {
+    let edit = find_edit();
+    !edit.0.is_null() && unsafe { GetFocus() == edit }
+}
+
 pub fn hide() {
     with_state_mut(State::close_preview);
 }
@@ -562,6 +750,8 @@ impl State {
         // Whatever plugin window was on screen belongs to the preview we are
         // leaving; tell the plugin to tear it down.
         self.drop_child();
+        self.reset_find();
+        self.reset_find();
 
         let name = path
             .file_name()
@@ -672,6 +862,7 @@ impl State {
         self.pdf = None;
         self.pdf_source = None;
         self.drop_child();
+        self.reset_find();
 
         self.content = match rendered {
             Rendered::Image {
@@ -741,6 +932,7 @@ impl State {
             }
         }
         self.drop_child();
+        self.reset_find();
 
         // Bitmaps and wrapped text are the only things here worth real memory;
         // drop them instead of keeping the last preview alive until the next
@@ -1009,6 +1201,9 @@ impl State {
         // A plugin child window covers the content area: make sure the
         // container sits right there and is visible before the child shows.
         layout_container(self.hwnd);
+        if self.find.is_some() {
+            self.place_find_edit();
+        }
         if matches!(self.content, Content::Child) && self.child.is_some() {
             unsafe {
                 let container = container();
@@ -1090,9 +1285,233 @@ impl State {
                 *font = self.fonts.bold;
             }
         }
+
+        let edit = find_edit();
+        if !edit.0.is_null() {
+            unsafe {
+                let _ = SendMessageW(
+                    edit,
+                    WM_SETFONT,
+                    Some(WPARAM(self.fonts.body.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+        }
     }
 
-    /// Line step and total height of whatever is scrollable right now.
+    /// Opens (or refocuses) the find bar. Only text previews have something to
+    /// search, so anything else ignores Ctrl+F.
+    fn open_find(&mut self) {
+        if !matches!(self.content, Content::Text { .. }) || self.hwnd.0.is_null() {
+            return;
+        }
+        let edit = find_edit();
+        if edit.0.is_null() {
+            return;
+        }
+
+        let opening = self.find.is_none();
+        if opening {
+            self.find = Some(FindState::default());
+            unsafe {
+                let _ = SetWindowTextW(edit, w!(""));
+            }
+        }
+
+        self.place_find_edit();
+        unsafe {
+            let _ = ShowWindow(edit, SW_SHOW);
+            // Select what was already typed so Ctrl+F again replaces the query.
+            if !opening {
+                let _ = SendMessageW(edit, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+            let _ = SetFocus(Some(edit));
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// Closes the find bar and returns keyboard focus to the preview window.
+    fn close_find(&mut self) {
+        if self.find.take().is_none() {
+            return;
+        }
+        let edit = find_edit();
+        if !edit.0.is_null() {
+            unsafe {
+                let _ = ShowWindow(edit, SW_HIDE);
+            }
+        }
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    /// Drops the find bar without touching focus (used when the preview is
+    /// closing or switching to another file).
+    fn reset_find(&mut self) {
+        self.find = None;
+        let edit = find_edit();
+        if !edit.0.is_null() {
+            unsafe {
+                let _ = ShowWindow(edit, SW_HIDE);
+            }
+        }
+    }
+
+    fn on_find_changed(&mut self, text: String) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        find.query = text;
+        find.current = 0;
+        self.recompute_find();
+        self.scroll_to_find();
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    /// Rebuilds `matches` from the laid-out lines. Runs whenever the query
+    /// changes; layout caches hold wrapped visual lines, which is exactly the
+    /// coordinate space matches and highlights use.
+    fn recompute_find(&mut self) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        let query: Vec<char> = find.query.chars().flat_map(char::to_lowercase).collect();
+        let mut matches = Vec::new();
+        if !query.is_empty() {
+            if let Some(layout) = self.rich.as_ref() {
+                for (index, line) in layout.lines.iter().enumerate() {
+                    let text = if matches!(line.kind, markdown::Kind::Table { .. }) {
+                        line.spans
+                            .iter()
+                            .map(|(_, text)| text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    } else {
+                        line.spans.iter().map(|(_, text)| text.as_str()).collect()
+                    };
+                    collect_matches(&text, &query, index, &mut matches);
+                }
+            }
+            if let Some(layout) = self.text.as_ref() {
+                for (index, line) in layout.lines.iter().enumerate() {
+                    collect_matches(&line.text, &query, index, &mut matches);
+                }
+            }
+        }
+
+        if let Some(find) = self.find.as_mut() {
+            find.matches = matches;
+            if find.current >= find.matches.len() {
+                find.current = 0;
+            }
+        }
+    }
+
+    /// Scrolls so the current match sits comfortably inside the visible area.
+    fn scroll_to_find(&mut self) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        if find.matches.is_empty() {
+            return;
+        }
+        let line_index = find.matches[find.current.min(find.matches.len() - 1)].line;
+
+        let (line_top, line_height, total) = if let Some(layout) = self.rich.as_ref() {
+            let mut top = 0i32;
+            let mut found = None;
+            for (index, line) in layout.lines.iter().enumerate() {
+                let start = top + line.pad;
+                if index == line_index {
+                    found = Some((start, line.height));
+                    break;
+                }
+                top = start + line.height;
+            }
+            let Some((start, height)) = found else {
+                return;
+            };
+            (start, height, layout.total)
+        } else if let Some(layout) = self.text.as_ref() {
+            (
+                line_index as i32 * layout.line_height,
+                layout.line_height,
+                layout.lines.len() as i32 * layout.line_height,
+            )
+        } else {
+            return;
+        };
+
+        let dpi = self.dpi();
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let area = content_area(&client, dpi);
+        let viewport = ((area.bottom - area.top) - scale(TEXT_PADDING, dpi) * 2).max(1);
+
+        let bottom = self.scroll + viewport;
+        if line_top < self.scroll || line_top + line_height > bottom {
+            self.scroll = line_top - (viewport - line_height) / 2;
+        }
+        self.scroll = self.scroll.clamp(0, (total - viewport).max(0));
+    }
+
+    fn step_find(&mut self, delta: i32) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let count = find.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = (find.current as i32 + delta).rem_euclid(count as i32) as usize;
+        find.current = next;
+        self.scroll_to_find();
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    /// Puts the find box inside the bar drawn at the bottom of the content area.
+    fn place_find_edit(&mut self) {
+        let edit = find_edit();
+        if edit.0.is_null() || self.hwnd.0.is_null() {
+            return;
+        }
+        let dpi = self.dpi();
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let area = content_area(&client, dpi);
+        let bar = find_bar_rect(&area, dpi);
+        let height = scale(26, dpi);
+        let left = bar.left + scale(64, dpi);
+        let right = bar.right - scale(78, dpi);
+        unsafe {
+            let _ = SetWindowPos(
+                edit,
+                None,
+                left,
+                bar.top + ((bar.bottom - bar.top) - height) / 2,
+                (right - left).max(scale(60, dpi)),
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     fn scroll_metrics(&self) -> Option<(i32, i32)> {
         if let Some(layout) = self.rich.as_ref() {
             let step = layout.total.max(1) / (layout.lines.len() as i32).max(1);
@@ -1196,10 +1615,13 @@ fn neighbour(current: &Path, delta: i32) -> Option<PathBuf> {
         .filter(|path| path.is_file())
         .collect();
 
-    files.sort_by_key(|path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
+    files.sort_by(|left, right| {
+        let name = |path: &PathBuf| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        crate::sort::natural_cmp(&name(left), &name(right))
     });
 
     let index = files.iter().position(|path| path == current)?;
@@ -1307,6 +1729,17 @@ fn content_area(client: &RECT, dpi: u32) -> RECT {
         top: header_height(dpi) + scale(10, dpi),
         right: (client.right - pad).max(pad),
         bottom: (client.bottom - scale(12, dpi)).max(header_height(dpi)),
+    }
+}
+
+/// Strip at the bottom of the content area that holds the find bar.
+fn find_bar_rect(area: &RECT, dpi: u32) -> RECT {
+    let height = scale(FIND_BAR_HEIGHT, dpi);
+    RECT {
+        left: area.left,
+        top: (area.bottom - height).max(area.top),
+        right: area.right,
+        bottom: area.bottom,
     }
 }
 
@@ -1518,6 +1951,7 @@ unsafe extern "system" fn wndproc(
                 state.selection = None;
             });
             layout_container(hwnd);
+            with_state_mut(State::place_find_edit);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1799,6 +2233,11 @@ unsafe extern "system" fn wndproc(
                         }
                     });
                 }
+            } else if key == VK_F.0 {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                if ctrl {
+                    with_state_mut(State::open_find);
+                }
             } else if key == 0x30 || key == 0x31 {
                 // `0` fits the picture to the window, `1` shows it at 100%.
                 let fit = key == 0x30;
@@ -1834,12 +2273,42 @@ unsafe extern "system" fn wndproc(
             with_state_mut(State::apply_pending);
             LRESULT(0)
         }
+        MSG_FIND_OPEN => {
+            with_state_mut(State::open_find);
+            LRESULT(0)
+        }
+        MSG_FIND_CLOSE => {
+            with_state_mut(State::close_find);
+            LRESULT(0)
+        }
+        MSG_FIND_STEP => {
+            let delta = wparam.0 as isize as i32;
+            with_state_mut(|state| state.step_find(delta));
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let device = HDC(wparam.0 as *mut c_void);
+            let palette = theme::current();
+            unsafe {
+                SetTextColor(device, palette.body_fg);
+                SetBkColor(device, palette.code_bg);
+            }
+            edit_background_brush(palette.code_bg)
+        }
         crate::tray::WM_TRAY => {
             crate::tray::handle_message(hwnd, lparam);
             LRESULT(0)
         }
         WM_COMMAND => {
-            match wparam.0 & 0xFFFF {
+            let low = wparam.0 & 0xFFFF;
+            let high = (wparam.0 >> 16) & 0xFFFF;
+            if low == ID_FIND_EDIT && high == EN_CHANGE as usize {
+                let text = edit_text(find_edit());
+                with_state_mut(|state| state.on_find_changed(text));
+                return LRESULT(0);
+            }
+
+            match low {
                 crate::tray::ID_QUIT => unsafe {
                     let _ = DestroyWindow(hwnd);
                 },
@@ -1956,12 +2425,29 @@ fn draw_client(hwnd: HWND, device: HDC) {
                 );
             }
 
-            let area = content_area(&client, dpi);
+            let full_area = content_area(&client, dpi);
             let fonts = state.fonts;
             let body_font = fonts.body;
             let mono_font = fonts.mono;
             let grid_font = fonts.grid;
             let selection = state.selection.as_ref().map(Selection::ordered);
+
+            // The find bar takes a strip off the bottom of the content area
+            // while it is open, so the last line is never hidden behind it.
+            let find_open = state.find.is_some() && matches!(state.content, Content::Text { .. });
+            let find_marks = state.find.as_ref().map(|find| FindMarks {
+                matches: &find.matches,
+                current: find.current,
+            });
+            let bar = find_bar_rect(&full_area, dpi);
+            let area = if find_open {
+                RECT {
+                    bottom: (bar.top - scale(6, dpi)).max(full_area.top),
+                    ..full_area
+                }
+            } else {
+                full_area
+            };
 
             match &mut state.content {
                 Content::Empty => {}
@@ -1984,6 +2470,7 @@ fn draw_client(hwnd: HWND, device: HDC) {
                     &mut state.rich,
                     &mut state.scroll,
                     selection,
+                    find_marks,
                 ),
                 Content::Text { body, style } => draw_text(
                     device,
@@ -1997,6 +2484,7 @@ fn draw_client(hwnd: HWND, device: HDC) {
                     &mut state.text,
                     &mut state.scroll,
                     selection,
+                    find_marks,
                 ),
                 Content::Image {
                     bgra,
@@ -2019,6 +2507,20 @@ fn draw_client(hwnd: HWND, device: HDC) {
                 // The plugin's own child window covers this area.
                 Content::Child => {}
             }
+
+            if find_open {
+                if let Some(find) = state.find.as_ref() {
+                    draw_find_bar(
+                        device,
+                        &bar,
+                        dpi,
+                        &fonts,
+                        &find.query,
+                        find.matches.len(),
+                        find.current,
+                    );
+                }
+            }
         });
     }
 }
@@ -2027,6 +2529,24 @@ unsafe fn fill(hdc: HDC, rect: &RECT, color: COLORREF) {
     let brush = CreateSolidBrush(color);
     FillRect(hdc, rect, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
+}
+
+/// Background brush handed back for `WM_CTLCOLOREDIT`, cached per colour so
+/// repeated paints do not leak GDI objects.
+unsafe fn edit_background_brush(color: COLORREF) -> LRESULT {
+    EDIT_BRUSH.with(|cell| {
+        let (cached, handle) = cell.get();
+        if cached == color.0 && handle != 0 {
+            return LRESULT(handle);
+        }
+        if handle != 0 {
+            let _ = DeleteObject(HGDIOBJ(handle as *mut c_void));
+        }
+        let brush = CreateSolidBrush(color);
+        let handle = brush.0 as isize;
+        cell.set((color.0, handle));
+        LRESULT(handle)
+    })
 }
 
 unsafe fn text_out(
@@ -2050,6 +2570,73 @@ unsafe fn text_out(
 
     SelectObject(hdc, previous);
     height
+}
+
+/// The find bar drawn along the bottom of the content area. The input box is
+/// a real child window placed inside it; this paints the frame and the status
+/// on either side of that box.
+unsafe fn draw_find_bar(
+    hdc: HDC,
+    bar: &RECT,
+    dpi: u32,
+    fonts: &Fonts,
+    query: &str,
+    count: usize,
+    current: usize,
+) {
+    let palette = theme::current();
+    fill(hdc, bar, palette.header_bg);
+    let top_rule = RECT {
+        left: bar.left,
+        top: bar.top,
+        right: bar.right,
+        bottom: bar.top + scale(1, dpi).max(1),
+    };
+    fill(hdc, &top_rule, palette.rule);
+
+    let mut label = RECT {
+        left: bar.left + scale(12, dpi),
+        top: bar.top,
+        right: bar.left + scale(60, dpi),
+        bottom: bar.bottom,
+    };
+    text_out(
+        hdc,
+        "查找",
+        &mut label,
+        fonts.body,
+        palette.dim_fg,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+
+    let status = if query.trim().is_empty() {
+        String::new()
+    } else if count == 0 {
+        "无结果".to_string()
+    } else {
+        format!("{}/{}", current + 1, count)
+    };
+    if !status.is_empty() {
+        let mut rect = RECT {
+            left: bar.right - scale(74, dpi),
+            top: bar.top,
+            right: bar.right - scale(10, dpi),
+            bottom: bar.bottom,
+        };
+        let color = if count == 0 {
+            palette.dim_fg
+        } else {
+            palette.accent
+        };
+        text_out(
+            hdc,
+            &status,
+            &mut rect,
+            fonts.body,
+            color,
+            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+    }
 }
 
 unsafe fn draw_header(
@@ -2149,6 +2736,7 @@ unsafe fn draw_text(
     cache: &mut Option<TextLines>,
     scroll: &mut i32,
     selection: Option<(DocPos, DocPos)>,
+    find: Option<FindMarks<'_>>,
 ) {
     let pad = scale(TEXT_PADDING, dpi);
     let code = style == TextStyle::Code;
@@ -2258,6 +2846,43 @@ unsafe fn draw_text(
                         },
                         theme::current().selection,
                     );
+                }
+            }
+        }
+
+        // Find hits are painted over the selection backdrop; the current hit
+        // uses the stronger colour so stepping is easy to follow.
+        if let Some(marks) = find {
+            let first_hit = marks.matches.partition_point(|hit| hit.line < index);
+            if marks.matches.get(first_hit).map(|hit| hit.line) == Some(index) {
+                let units: Vec<u16> = line.text.encode_utf16().collect();
+                let mut at = first_hit;
+                while let Some(hit) = marks.matches.get(at) {
+                    if hit.line != index {
+                        break;
+                    }
+                    let lo = hit.start.min(units.len());
+                    let hi = hit.end.min(units.len());
+                    if hi > lo {
+                        let x0 = left + gutter + units_width(hdc, &units[..lo], font);
+                        let x1 = left + gutter + units_width(hdc, &units[..hi], font);
+                        let palette = theme::current();
+                        fill(
+                            hdc,
+                            &RECT {
+                                left: x0,
+                                top: y,
+                                right: x1.max(x0 + 1),
+                                bottom: y + layout.line_height,
+                            },
+                            if at == marks.current {
+                                palette.find_current
+                            } else {
+                                palette.find_match
+                            },
+                        );
+                    }
+                    at += 1;
                 }
             }
         }
@@ -2493,6 +3118,7 @@ unsafe fn draw_markdown(
     cache: &mut Option<RichLines>,
     scroll: &mut i32,
     selection: Option<(DocPos, DocPos)>,
+    find: Option<FindMarks<'_>>,
 ) {
     let pad = scale(TEXT_PADDING, dpi);
     let left = area.left + pad;
@@ -2643,6 +3269,46 @@ unsafe fn draw_markdown(
                         },
                         theme::current().selection,
                     );
+                }
+            }
+        }
+
+        // Find hits: same span-to-pixel mapping as the selection backdrop.
+        if let Some(marks) = find {
+            let first_hit = marks.matches.partition_point(|hit| hit.line < index);
+            if marks.matches.get(first_hit).map(|hit| hit.line) == Some(index) {
+                let runs = vis_runs(line, fonts);
+                let total: usize = runs
+                    .iter()
+                    .map(|(_, text)| text.encode_utf16().count())
+                    .sum();
+                let mut at = first_hit;
+                while let Some(hit) = marks.matches.get(at) {
+                    if hit.line != index {
+                        break;
+                    }
+                    let lo = hit.start.min(total);
+                    let hi = hit.end.min(total);
+                    if hi > lo {
+                        let x0 = x + x_of_offset(hdc, &runs, lo);
+                        let x1 = x + x_of_offset(hdc, &runs, hi);
+                        let palette = theme::current();
+                        fill(
+                            hdc,
+                            &RECT {
+                                left: x0,
+                                top: y,
+                                right: x1.max(x0 + 1),
+                                bottom: y + line.height,
+                            },
+                            if at == marks.current {
+                                palette.find_current
+                            } else {
+                                palette.find_match
+                            },
+                        );
+                    }
+                    at += 1;
                 }
             }
         }
