@@ -95,7 +95,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     }
                 } else if key == trigger {
                     let foreground = GetForegroundWindow();
-                    if is_explorer(foreground) && !is_editing(foreground) {
+                    if (is_explorer(foreground)
+                        || crate::selection::is_file_manager_window(foreground))
+                        && !is_editing(foreground)
+                    {
                         let _ = PostMessageW(
                             Some(window),
                             crate::window::MSG_TOGGLE,
@@ -120,9 +123,10 @@ pub fn class_of_window(window: HWND) -> String {
 /// Used by `peekrs --probe` when the space bar seems dead.
 pub fn gate_report(foreground: HWND) -> String {
     format!(
-        "前台类名={:?} 资源管理器={} 正在输入={} 按住修饰键={}",
+        "前台类名={:?} 资源管理器={} 其他文件管理器={:?} 正在输入={} 按住修饰键={}",
         class_of(foreground),
         is_explorer(foreground),
+        crate::selection::manager_name(foreground),
         is_editing(foreground),
         modifier_held()
     )
@@ -158,7 +162,10 @@ fn is_editing(foreground: HWND) -> bool {
     let thread = unsafe { GetWindowThreadProcessId(foreground, None) };
     if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() {
         let class = class_of(info.hwndFocus);
-        return class == "Edit" || class == "EditBox" || class.contains("Search");
+        return class.contains("Edit")
+            || class.contains("Search")
+            || class == "Scintilla"
+            || class == "TComboBox";
     }
 
     false

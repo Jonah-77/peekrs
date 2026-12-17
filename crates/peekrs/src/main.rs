@@ -6,7 +6,8 @@
 //! * [`theme`] - dark, light, or follow Windows;
 //! * [`app`] - process setup, single instance, message loop;
 //! * [`hook`] - the low level space bar hook and its filters;
-//! * [`selection`] - reads the selected item out of the shell;
+//! * [`selection`] - reads the selected item out of the shell, and out of
+//!   other file managers through the clipboard bridge;
 //! * [`host`] - loads plugins and dispatches previews to them;
 //! * [`render`] - built-in picture and text rendering;
 //! * [`pdf`] - PDF pages through pdfium, loaded at run time from `pdfium.dll`;
@@ -20,6 +21,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
 mod config;
 mod hook;
 mod host;

@@ -8,25 +8,161 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{Interface, GUID};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IServiceProvider, CLSCTX_ALL};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::{
     IEnumIDList, IFolderView, IShellBrowser, IShellFolder, IShellWindows, StrRetToBufW,
     SHGDN_FORPARSING, SVGIO_ALLVIEW, SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowThreadProcessId, GA_ROOT};
 
 const CLSID_SHELL_WINDOWS: GUID = GUID::from_u128(0x9BA0_5972_F6A8_11CF_A442_00A0_C90A_8F39);
 const SID_STOP_LEVEL_BROWSER: GUID = GUID::from_u128(0x4C96_BE40_915C_11CF_99D3_00AA_004A_E837);
 
-/// Every item selected in `foreground`, when that window is an Explorer view.
+/// Every item selected in `foreground`, when that window is an Explorer view
+/// or a supported third-party file manager.
 /// Capped: a folder with 10k files in one selection does not need all of them.
 pub fn selected_paths(foreground: HWND) -> Vec<PathBuf> {
+    let paths = selected_paths_direct(foreground);
+    if !paths.is_empty() || crate::hook::is_explorer_window(foreground) {
+        return paths;
+    }
+
+    // Explorer and the desktop expose their selection through the shell. Other
+    // file managers do not, but they all agree on Ctrl+C -> CF_HDROP.
+    if manager_name(foreground).is_some() {
+        return crate::clipboard::copy_selection(foreground);
+    }
+
+    paths
+}
+
+/// Selection readable without touching the clipboard (Explorer and desktop).
+pub fn selected_paths_direct(foreground: HWND) -> Vec<PathBuf> {
     selected_items(foreground)
+}
+
+/// Latest bridge request; results from older requests are ignored.
+static BRIDGE_LATEST: AtomicU64 = AtomicU64::new(0);
+static BRIDGE_RESULT: Mutex<Option<(u64, Vec<PathBuf>)>> = Mutex::new(None);
+
+/// Starts the clipboard bridge for a third-party file manager without blocking
+/// the UI thread. The UI thread must keep pumping messages while the worker
+/// synthesises Ctrl+C: it owns the low-level keyboard hook, and Windows waits
+/// for that hook to answer before `SendInput` returns. Blocking the UI thread
+/// here would stall every synthesised key for about a second.
+pub fn start_clipboard_bridge(foreground: HWND) {
+    let generation = BRIDGE_LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+    // HWND is not `Send`; the raw value is.
+    let raw = foreground.0 as isize;
+
+    std::thread::spawn(move || {
+        let paths = crate::clipboard::copy_selection(HWND(raw as *mut std::ffi::c_void));
+        let mut slot = BRIDGE_RESULT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // A slow older bridge must not overwrite a newer result already waiting.
+        if slot
+            .as_ref()
+            .is_some_and(|(waiting, _)| *waiting > generation)
+        {
+            return;
+        }
+        *slot = Some((generation, paths));
+        drop(slot);
+        crate::window::notify_bridge_ready();
+    });
+}
+
+/// Result of the latest bridge request, if it has arrived.
+pub fn take_bridge_result() -> Option<Vec<PathBuf>> {
+    let latest = BRIDGE_LATEST.load(Ordering::SeqCst);
+    let mut slot = BRIDGE_RESULT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let (generation, paths) = slot.take()?;
+    if generation == latest {
+        Some(paths)
+    } else {
+        None
+    }
+}
+
+/// Display name of a supported third-party file manager, recognised by the
+/// window class first and the process executable second (installations rename
+/// binaries, few of them rename window classes).
+pub fn manager_name(window: HWND) -> Option<&'static str> {
+    if window.0.is_null() || crate::hook::is_explorer_window(window) {
+        return None;
+    }
+
+    match crate::hook::class_of_window(window).as_str() {
+        "TTOTAL_ONE" | "TTOTAL_32" => return Some("Total Commander"),
+        "SevenZipFM" => return Some("7-Zip"),
+        "dopus.lister" | "dopus.lister3" => return Some("Directory Opus"),
+        _ => {}
+    }
+
+    let exe = process_exe_name(window)?;
+    match exe.as_str() {
+        "totalcmd.exe" | "totalcmd64.exe" => Some("Total Commander"),
+        "7zfm.exe" => Some("7-Zip"),
+        "double commander.exe" | "doublecmd.exe" => Some("Double Commander"),
+        "dopus.exe" => Some("Directory Opus"),
+        "xyplorer.exe" => Some("XYplorer"),
+        "freecommander.exe" | "freecommander xe.exe" => Some("FreeCommander"),
+        "q-dir.exe" => Some("Q-Dir"),
+        "files.exe" | "files.app.exe" => Some("Files"),
+        "onecommander.exe" => Some("OneCommander"),
+        "multicommander.exe" => Some("Multi Commander"),
+        "tablacus.exe" => Some("Tablacus Explorer"),
+        "nexusfile.exe" => Some("NexusFile"),
+        _ => None,
+    }
+}
+
+/// Whether the space bar should open a preview while `window` is foreground.
+pub fn is_file_manager_window(window: HWND) -> bool {
+    manager_name(window).is_some()
+}
+
+/// Lower-case executable file name of the process owning `window`.
+fn process_exe_name(window: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; 1024];
+        let mut len = buffer.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+
+        let full = String::from_utf16_lossy(&buffer[..len as usize]);
+        let name = full.rsplit(['\\', '/']).next().unwrap_or(&full);
+        Some(name.to_ascii_lowercase())
+    }
 }
 
 /// Wrapper that turns COM failures into an empty selection.

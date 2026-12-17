@@ -82,6 +82,8 @@ pub const MSG_FIND_OPEN: u32 = WM_APP + 5;
 pub const MSG_FIND_CLOSE: u32 = WM_APP + 6;
 /// Go to the next (`+1`) or previous (`-1`) match.
 pub const MSG_FIND_STEP: u32 = WM_APP + 7;
+/// A clipboard-bridge result for a third-party file manager is waiting.
+pub const MSG_BRIDGE: u32 = WM_APP + 8;
 
 /// Control id of the find input box.
 const ID_FIND_EDIT: usize = 2001;
@@ -719,22 +721,67 @@ pub fn toggle_selection(foreground: HWND) {
         return;
     }
 
-    match crate::selection::selected_paths(foreground) {
-        paths if !paths.is_empty() => {
-            crate::log::write(&format!(
-                "空格：前台={} 选中 {} 项，首项={}",
-                crate::hook::class_of_window(foreground),
-                paths.len(),
-                paths[0].display()
-            ));
-            show_paths(paths)
-        }
-        _ => crate::log::write(&format!(
-            "空格：前台={} 但没有取到选中项（{}）",
+    let paths = crate::selection::selected_paths_direct(foreground);
+    if !paths.is_empty() {
+        crate::log::write(&format!(
+            "空格：前台={} 选中 {} 项，首项={}",
             crate::hook::class_of_window(foreground),
-            crate::hook::gate_report(foreground)
-        )),
+            paths.len(),
+            paths[0].display()
+        ));
+        show_paths(paths);
+        return;
     }
+
+    // Third-party file managers have no shell view to ask. Ask them to copy
+    // their selection on a worker thread and keep the UI pumping messages; the
+    // result comes back as MSG_BRIDGE.
+    if crate::selection::is_file_manager_window(foreground) {
+        crate::log::write(&format!(
+            "空格：前台={} 开始剪贴板桥接",
+            crate::hook::class_of_window(foreground)
+        ));
+        crate::selection::start_clipboard_bridge(foreground);
+        return;
+    }
+
+    crate::log::write(&format!(
+        "空格：前台={} 但没有取到选中项（{}）",
+        crate::hook::class_of_window(foreground),
+        crate::hook::gate_report(foreground)
+    ));
+}
+
+/// Posts `MSG_BRIDGE` to the preview window from a worker thread.
+pub fn notify_bridge_ready() {
+    let window = MAIN_WINDOW.load(Ordering::SeqCst);
+    if window == 0 {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(window as *mut c_void)),
+            MSG_BRIDGE,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+fn handle_bridge_result() {
+    let Some(paths) = crate::selection::take_bridge_result() else {
+        return;
+    };
+    if paths.is_empty() {
+        crate::log::write("剪贴板桥接没有取到文件");
+        return;
+    }
+    crate::log::write(&format!(
+        "剪贴板桥接：选中 {} 项，首项={}",
+        paths.len(),
+        paths[0].display()
+    ));
+    show_paths(paths);
 }
 
 /// Starts a preview of a whole shell selection: the first item is shown and the
@@ -2330,6 +2377,10 @@ unsafe extern "system" fn wndproc(
         }
         MSG_TOGGLE => {
             toggle_selection(GetForegroundWindow());
+            LRESULT(0)
+        }
+        MSG_BRIDGE => {
+            handle_bridge_result();
             LRESULT(0)
         }
         MSG_CLOSE => {
