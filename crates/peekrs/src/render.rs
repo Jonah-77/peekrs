@@ -23,6 +23,13 @@ pub enum Rendered {
         entries: Vec<(String, bool)>,
         total: usize,
     },
+    /// A ZIP archive listing: the window lays it out as a card with folders
+    /// that can be entered and files that unpack for preview on click.
+    Archive {
+        entries: Vec<(String, bool, u64)>,
+        total: usize,
+        bytes: u64,
+    },
     /// Rendered PDF page; the window treats it like a picture that can turn
     /// pages with PageUp/PageDown.
     Pdf {
@@ -87,6 +94,9 @@ pub fn builtin(path: &Path, host: Option<HostTarget>, generation: u64) -> Option
     if let Some(rendered) = crate::office::preview(path, 0, host, generation) {
         return Some(rendered);
     }
+    if let Some(rendered) = try_archive(path) {
+        return Some(rendered);
+    }
     if let Some(rendered) = try_image(path) {
         return Some(rendered);
     }
@@ -123,6 +133,28 @@ fn try_folder(path: &Path) -> Option<Rendered> {
         entries: all,
         total,
     })
+}
+
+/// ZIP archives get a folder-like listing; other compression formats are not
+/// claimed here.
+fn try_archive(path: &Path) -> Option<Rendered> {
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())?;
+    if extension != "zip" {
+        return None;
+    }
+    match crate::archive::list(path, &[]) {
+        Ok(listing) => Some(Rendered::Archive {
+            entries: listing.entries,
+            total: listing.total,
+            bytes: listing.bytes,
+        }),
+        Err(message) => {
+            crate::log::write(&format!("压缩包预览失败：{}：{message}", path.display()));
+            Some(Rendered::Message(message))
+        }
+    }
 }
 
 fn try_image(path: &Path) -> Option<Rendered> {

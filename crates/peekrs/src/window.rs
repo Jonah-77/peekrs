@@ -265,6 +265,13 @@ enum Content {
         entries: Vec<(String, bool)>,
         total: usize,
     },
+    /// A directory inside a ZIP archive: same rows as a folder, plus the
+    /// unpacked size of every file.
+    Archive {
+        entries: Vec<(String, bool, u64)>,
+        total: usize,
+        bytes: u64,
+    },
     /// A sentence, not content: "no renderer", "too large to decode".
     Message(String),
     /// A child window a plugin created; it covers the content area.
@@ -389,6 +396,14 @@ struct FindMarks<'a> {
     current: usize,
 }
 
+/// One step of the Backspace trail: either a real folder, or a directory
+/// inside a ZIP archive that was opened from the current preview.
+#[derive(Clone)]
+enum TrailEntry {
+    Path(PathBuf),
+    Archive { path: PathBuf, parts: Vec<String> },
+}
+
 struct State {
     hwnd: HWND,
     fonts: Fonts,
@@ -399,7 +414,10 @@ struct State {
     rows: Vec<FolderRow>,
     hover: Option<usize>,
     /// Folders walked into from the current preview, innermost last.
-    trail: Vec<PathBuf>,
+    trail: Vec<TrailEntry>,
+    /// Directory inside the ZIP archive that is currently listed; empty at
+    /// the archive root. Only meaningful while `content` is `Archive`.
+    archive_parts: Vec<String>,
     scroll: i32,
     path: Option<PathBuf>,
     /// The multi-file selection this preview came from, and which of them is on
@@ -451,6 +469,7 @@ impl Default for State {
             rows: Vec::new(),
             hover: None,
             trail: Vec::new(),
+            archive_parts: Vec::new(),
             scroll: 0,
             path: None,
             batch: Vec::new(),
@@ -857,6 +876,7 @@ impl State {
         self.selection = None;
         self.pdf = None;
         self.pdf_source = None;
+        self.archive_parts.clear();
         self.path = Some(path.clone());
         self.present();
 
@@ -942,6 +962,7 @@ impl State {
         self.selection = None;
         self.pdf = None;
         self.pdf_source = None;
+        self.archive_parts.clear();
         self.drop_child();
         self.reset_find();
 
@@ -981,6 +1002,15 @@ impl State {
                 Content::Child
             }
             Rendered::Folder { entries, total } => Content::Folder { entries, total },
+            Rendered::Archive {
+                entries,
+                total,
+                bytes,
+            } => Content::Archive {
+                entries,
+                total,
+                bytes,
+            },
             Rendered::Message(message) => Content::Message(message),
         };
 
@@ -1033,6 +1063,7 @@ impl State {
         self.trail.clear();
         self.batch.clear();
         self.batch_index = 0;
+        self.archive_parts.clear();
         self.zoom = None;
         self.pan = (0, 0);
         self.dragging = None;
@@ -1056,7 +1087,7 @@ impl State {
             return;
         }
 
-        self.trail.push(current);
+        self.trail.push(TrailEntry::Path(current));
         self.begin(target);
     }
 
@@ -1076,16 +1107,104 @@ impl State {
             return;
         }
 
-        self.trail.push(current);
+        self.trail.push(TrailEntry::Path(current));
         self.begin(target);
     }
 
-    /// Goes back to the folder the current preview was opened from.
+    /// Shows the listing of `parts` inside the ZIP archive at `zip`, replacing
+    /// whatever was on screen. The caller has already pushed the way back on
+    /// `trail`.
+    fn show_archive_at(&mut self, zip: PathBuf, parts: Vec<String>) {
+        self.bump_generation();
+        self.drop_child();
+        self.reset_find();
+        self.text = None;
+        self.rich = None;
+        self.rows.clear();
+        self.hover = None;
+        self.scroll = 0;
+        self.zoom = None;
+        self.pan = (0, 0);
+        self.dragging = None;
+        self.selection = None;
+        self.pdf = None;
+        self.pdf_source = None;
+        self.title = zip
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| zip.display().to_string());
+        self.meta = describe(&zip);
+        self.apply_batch_suffix();
+        self.path = Some(zip.clone());
+        self.archive_parts = parts.clone();
+
+        self.content = match crate::archive::list(&zip, &parts) {
+            Ok(listing) => Content::Archive {
+                entries: listing.entries,
+                total: listing.total,
+                bytes: listing.bytes,
+            },
+            Err(message) => {
+                crate::log::write(&format!("压缩包目录读取失败：{}：{message}", zip.display()));
+                Content::Message(message)
+            }
+        };
+        self.present();
+    }
+
+    /// Clicking a folder row of an archive listing.
+    fn archive_enter(&mut self, name: &str) {
+        let Some(zip) = self.path.clone() else {
+            return;
+        };
+        let previous = self.archive_parts.clone();
+        let mut next = previous.clone();
+        next.push(name.to_string());
+        self.trail.push(TrailEntry::Archive {
+            path: zip.clone(),
+            parts: previous,
+        });
+        self.show_archive_at(zip, next);
+    }
+
+    /// Clicking a file row of an archive listing: unpack that single entry
+    /// into the preview cache and preview it like any other file.
+    fn archive_open(&mut self, name: &str) {
+        let Some(zip) = self.path.clone() else {
+            return;
+        };
+        let parts = self.archive_parts.clone();
+        match crate::archive::extract(&zip, &parts, name) {
+            Ok(extracted) => {
+                self.trail.push(TrailEntry::Archive { path: zip, parts });
+                self.begin(extracted);
+            }
+            Err(message) => {
+                crate::log::write(&format!("压缩包条目解压失败：{name}：{message}"));
+                self.bump_generation();
+                self.drop_child();
+                self.reset_find();
+                // Drop the listing's click targets: the message card has none.
+                self.rows.clear();
+                self.hover = None;
+                self.text = None;
+                self.rich = None;
+                self.trail.push(TrailEntry::Archive { path: zip, parts });
+                self.content = Content::Message(format!("{message}\n按 Backspace 返回压缩包"));
+                self.present();
+            }
+        }
+    }
+
+    /// Goes back to wherever the current preview was opened from.
     fn up(&mut self) {
         let Some(parent) = self.trail.pop() else {
             return;
         };
-        self.begin(parent);
+        match parent {
+            TrailEntry::Path(path) => self.begin(path),
+            TrailEntry::Archive { path, parts } => self.show_archive_at(path, parts),
+        }
     }
 
     fn step(&mut self, delta: i32) {
@@ -1860,6 +1979,15 @@ fn fit_size(
                 + scale(28, dpi);
             clamp(scale(720, dpi), height.max(scale(240, dpi)))
         }
+        Content::Archive { entries, .. } => {
+            let rows = entries.len() as i32 + i32::from(can_go_up);
+            let height = header_height(dpi)
+                + scale(10, dpi)
+                + scale(38, dpi)
+                + rows.max(1) * scale(30, dpi)
+                + scale(28, dpi);
+            clamp(scale(760, dpi), height.max(scale(240, dpi)))
+        }
         Content::Message(_) | Content::Loading => clamp(scale(600, dpi), scale(300, dpi)),
         Content::Child => clamp(scale(1040, dpi), scale(760, dpi)),
         Content::Empty => clamp(scale(600, dpi), scale(400, dpi)),
@@ -2204,7 +2332,10 @@ unsafe extern "system" fn wndproc(
                     return true;
                 }
 
-                if !matches!(state.content, Content::Folder { .. }) {
+                if !matches!(
+                    state.content,
+                    Content::Folder { .. } | Content::Archive { .. }
+                ) {
                     return false;
                 }
 
@@ -2335,10 +2466,22 @@ unsafe extern "system" fn wndproc(
                     with_state_mut(State::up);
                 }
                 Some(RowAction::Enter(name)) => {
-                    with_state_mut(|state| state.enter(&name));
+                    with_state_mut(|state| {
+                        if matches!(state.content, Content::Archive { .. }) {
+                            state.archive_enter(&name);
+                        } else {
+                            state.enter(&name);
+                        }
+                    });
                 }
                 Some(RowAction::Open(name)) => {
-                    with_state_mut(|state| state.open(&name));
+                    with_state_mut(|state| {
+                        if matches!(state.content, Content::Archive { .. }) {
+                            state.archive_open(&name);
+                        } else {
+                            state.open(&name);
+                        }
+                    });
                 }
                 None => {}
             }
@@ -2590,9 +2733,14 @@ fn draw_client(hwnd: HWND, device: HDC) {
                 // A file opened from the folder card keeps that folder on the
                 // trail; saying so is the only way to discover Backspace here.
                 let hint = if !state.trail.is_empty()
-                    && !matches!(state.content, Content::Folder { .. })
-                {
-                    Some("Backspace 返回文件夹")
+                    && !matches!(
+                        state.content,
+                        Content::Folder { .. } | Content::Archive { .. }
+                    ) {
+                    Some(match state.trail.last() {
+                        Some(TrailEntry::Archive { .. }) => "Backspace 返回压缩包",
+                        _ => "Backspace 返回文件夹",
+                    })
                 } else {
                     None
                 };
@@ -2680,6 +2828,25 @@ fn draw_client(hwnd: HWND, device: HDC) {
                         dpi,
                         entries,
                         *total,
+                        &fonts,
+                        !state.trail.is_empty(),
+                        state.hover,
+                    );
+                    state.rows = rows;
+                }
+                Content::Archive {
+                    entries,
+                    total,
+                    bytes,
+                } => {
+                    let rows = draw_archive(
+                        device,
+                        &area,
+                        dpi,
+                        entries,
+                        *total,
+                        *bytes,
+                        &state.archive_parts,
                         &fonts,
                         !state.trail.is_empty(),
                         state.hover,
@@ -4260,6 +4427,186 @@ unsafe fn draw_folder(
         let marker = if *is_dir { "▸" } else { "·" };
         let mut row = RECT {
             left: rect.left + scale(4, dpi),
+            ..rect
+        };
+        text_out(
+            hdc,
+            &format!("{marker}   {name}"),
+            &mut row,
+            fonts.body,
+            if *is_dir {
+                theme::current().title_fg
+            } else {
+                theme::current().dim_fg
+            },
+            DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        y += row_height;
+    }
+
+    if total > entries.len() {
+        let mut more = RECT {
+            left: area.left + scale(4, dpi),
+            top: y + scale(2, dpi),
+            right: area.right,
+            bottom: y + scale(28, dpi),
+        };
+        text_out(
+            hdc,
+            &format!("还有 {} 项未列出", total - entries.len()),
+            &mut more,
+            fonts.body,
+            theme::current().dim_fg,
+            DT_LEFT | DT_SINGLELINE,
+        );
+    }
+
+    rows
+}
+
+/// Lays out one directory of a ZIP archive: a summary line, then the same
+/// clickable rows as the folder card, with unpacked sizes on the right.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_archive(
+    hdc: HDC,
+    area: &RECT,
+    dpi: u32,
+    entries: &[(String, bool, u64)],
+    total: usize,
+    bytes: u64,
+    parts: &[String],
+    fonts: &Fonts,
+    can_go_up: bool,
+    hover: Option<usize>,
+) -> Vec<FolderRow> {
+    let summary_text = if parts.is_empty() {
+        format!("{total} 个项目 · 解压后 {}", human_size(bytes))
+    } else {
+        format!(
+            "{}/ · {total} 个项目 · 解压后 {}",
+            parts.join("/"),
+            human_size(bytes)
+        )
+    };
+    let mut summary = RECT {
+        left: area.left,
+        top: area.top,
+        right: area.right - scale(280, dpi),
+        bottom: area.top + scale(30, dpi),
+    };
+    text_out(
+        hdc,
+        &summary_text,
+        &mut summary,
+        fonts.title,
+        theme::current().accent,
+        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+
+    let hint = if can_go_up {
+        "单击进入 · 单击文件预览 · Backspace 返回"
+    } else {
+        "单击文件夹进入 · 单击文件预览"
+    };
+    let mut hint_rect = RECT {
+        left: area.right - scale(330, dpi),
+        top: area.top,
+        right: area.right,
+        bottom: area.top + scale(30, dpi),
+    };
+    text_out(
+        hdc,
+        hint,
+        &mut hint_rect,
+        fonts.body,
+        theme::current().dim_fg,
+        DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+
+    let row_height = scale(30, dpi);
+    let mut y = area.top + scale(38, dpi);
+    let mut rows = Vec::new();
+
+    if can_go_up {
+        let rect = RECT {
+            left: area.left,
+            top: y,
+            right: area.right,
+            bottom: y + row_height,
+        };
+        if hover == Some(rows.len()) {
+            fill(hdc, &rect, theme::current().header_bg);
+        }
+        let mut row = RECT {
+            left: rect.left + scale(4, dpi),
+            ..rect
+        };
+        text_out(
+            hdc,
+            "←   ..",
+            &mut row,
+            fonts.body,
+            theme::current().accent,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        rows.push(FolderRow {
+            top: rect.top,
+            bottom: rect.bottom,
+            action: RowAction::Up,
+        });
+        y += row_height;
+    }
+
+    for (name, is_dir, size) in entries {
+        if y + row_height > area.bottom {
+            break;
+        }
+
+        let rect = RECT {
+            left: area.left,
+            top: y,
+            right: area.right,
+            bottom: y + row_height,
+        };
+        if hover == Some(rows.len()) {
+            fill(hdc, &rect, theme::current().header_bg);
+        }
+        rows.push(FolderRow {
+            top: rect.top,
+            bottom: rect.bottom,
+            action: if *is_dir {
+                RowAction::Enter(name.clone())
+            } else {
+                RowAction::Open(name.clone())
+            },
+        });
+
+        if !*is_dir {
+            let mut size_rect = RECT {
+                left: rect.right - scale(110, dpi),
+                top: rect.top,
+                right: rect.right - scale(8, dpi),
+                bottom: rect.bottom,
+            };
+            text_out(
+                hdc,
+                &human_size(*size),
+                &mut size_rect,
+                fonts.body,
+                theme::current().dim_fg,
+                DT_RIGHT | DT_SINGLELINE,
+            );
+        }
+
+        let marker = if *is_dir { "▸" } else { "·" };
+        let mut row = RECT {
+            left: rect.left + scale(4, dpi),
+            right: if *is_dir {
+                rect.right
+            } else {
+                rect.right - scale(118, dpi)
+            },
             ..rect
         };
         text_out(

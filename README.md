@@ -4,7 +4,7 @@
 
 Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：插件生态很丰富，代价是进程一崩整套预览就没了，Office 文件还要等 Word/WPS 现场转换几十秒。peekrs 换个思路——核心用 Rust 直接操作 HWND，插件用一套带版本号的 C ABI，慢的活交给插件自己去后台做，核心永远不阻塞。
 
-> 状态：0.14.0。核心已经站稳——异步渲染、进程内不崩、托盘与自启都在；多选、图片缩放、深浅色、文本选中复制、设置界面、PDF 已在 0.6 补齐；0.7 加了 Office 预览（Word / Excel / PowerPoint，经外部转换器导出 PDF 再走 pdfium）；0.8 把插件 ABI 扩到能承载插件自己的子窗口，并带来官方网页 / 视频插件（WebView2）；0.9 补上了自然排序与文本预览内 Ctrl+F 查找；0.10 让“检查更新”从只提示升级为一键下载、解压、替换并自动重启；0.11 加上预览的内存预算：过大的图片和 PDF 直接给出原因，被跳过的预览不再白做，插件也交不出超出预算的位图；0.12 把手伸向第三方文件管理器——Total Commander、7-Zip、Directory Opus、Double Commander、XYplorer、FreeCommander、Q-Dir、Files、OneCommander、Multi Commander、Tablacus Explorer、NexusFile 上按空格也能预览；0.13 给 Office 加了“托管系统预览处理器”这条新路：优先用系统为本机 Word / Excel / PPT 注册的预览处理器直接画在预览窗里，更快也更像原版，处理器不可用时自动回退到导出 PDF 的旧路线；0.14 补上音频预览——MP3 / WAV / FLAC / M4A / AAC / OGG / Opus 打开一个跟随深浅色主题的紧凑播放器，带播放/暂停、进度拖动和已播/总时长，同时修好了深色主题下插件收到的仍是浅色标志的问题。
+> 状态：0.15.0。核心已经站稳——异步渲染、进程内不崩、托盘与自启都在；多选、图片缩放、深浅色、文本选中复制、设置界面、PDF 已在 0.6 补齐；0.7 加了 Office 预览（Word / Excel / PowerPoint，经外部转换器导出 PDF 再走 pdfium）；0.8 把插件 ABI 扩到能承载插件自己的子窗口，并带来官方网页 / 视频插件（WebView2）；0.9 补上了自然排序与文本预览内 Ctrl+F 查找；0.10 让“检查更新”从只提示升级为一键下载、解压、替换并自动重启；0.11 加上预览的内存预算：过大的图片和 PDF 直接给出原因，被跳过的预览不再白做，插件也交不出超出预算的位图；0.12 把手伸向第三方文件管理器——Total Commander、7-Zip、Directory Opus、Double Commander、XYplorer、FreeCommander、Q-Dir、Files、OneCommander、Multi Commander、Tablacus Explorer、NexusFile 上按空格也能预览；0.13 给 Office 加了“托管系统预览处理器”这条新路：优先用系统为本机 Word / Excel / PPT 注册的预览处理器直接画在预览窗里，更快也更像原版，处理器不可用时自动回退到导出 PDF 的旧路线；0.14 补上音频预览——MP3 / WAV / FLAC / M4A / AAC / OGG / Opus 打开一个跟随深浅色主题的紧凑播放器，带播放/暂停、进度拖动和已播/总时长，同时修好了深色主题下插件收到的仍是浅色标志的问题；0.15 补上 ZIP 压缩包预览——像文件夹一样逐级进入子目录，文件带解压后大小，单击文件即解压到缓存并用对应渲染器预览，Backspace 原路返回。
 
 ## 现在能做什么
 
@@ -12,6 +12,7 @@ Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：
 - **第三方文件管理器**：Total Commander、7-Zip、Directory Opus、Double Commander、XYplorer、FreeCommander、Q-Dir、Files、OneCommander、Multi Commander、Tablacus Explorer、NexusFile 上同样按空格预览。这些程序没有 shell 选中接口，peekrs 就临时借一次 Ctrl+C：先保存剪贴板，给前台窗口合成 Ctrl+C，读出选中的文件列表，再把剪贴板恢复——全过程在工作线程完成，不卡按键也不卡预览。
 - **桌面也能用**：桌面不是普通的文件夹浏览器，单独走 `SWC_DESKTOP` 那条 shell 路径取选中项。
 - **文件夹**：卡片式清单，先给青色项目总数，再按“文件夹在前、自然排序（`file2` 在 `file10` 前）”逐行列出（`▸` 目录 / `·` 文件）；**单击目录进入下一级**（标题栏换成该目录名，顶部出现 `← ..` 行），**单击文件就地预览**，两种情况下 Backspace 或点 `← ..` 都回上一层。窗口高度按条目数收紧，不铺满屏幕。
+- **ZIP 压缩包**：`.zip` 以卡片式清单展示当前目录——顶部是青色项目数与解压后大小，文件夹在前、文件在后并自然排序，每个文件右侧标出解压后大小；**单击文件夹逐级进入**（顶部显示 `docs/深层/ · …` 路径与 `← ..` 返回行），**单击文件只解压该条目**到 `%LOCALAPPDATA%\peekrs\cache\archive`（上限 64 MB，缓存自动控制在 300 个 / 300 MB）并交给对应的内置渲染器或插件预览（文本、Markdown、图片等都能直接看）；Backspace 或点 `← ..` 原路返回到压缩包里的原目录，再返回到外层文件夹。损坏的 ZIP 或超大条目会给出具体提示。
 - **Markdown**：`.md` / `.markdown` 走轻渲染——一/二/三级标题分级字号、粗体、行内代码、有序与无序列表（续行与正文对齐、`- [x]` 画成勾选框）、引用块竖线、围栏代码块（底色 + 左侧青条，保留原始换行不折行）、管道表格（按列对齐、表头分隔线）、图片只留 alt 文字；窗口高度按实际排版收紧，长文档才出滚动条。不是 CommonMark 全量实现，认不出的语法按原文照排。
 - **不卡按键**：解码和插件都在工作线程上，窗口先出现并显示“正在生成预览…”，结果回来再替换；连续快速切换只会采用最后一次的结果。
 - **左右翻页**：预览打开时按 ←/→ 在同目录文件间切换（自然排序的文件名序，`2.jpg` 在 `10.jpg` 前），可在设置里关掉；文本预览里 ↑/↓、PageUp/PageDown、Home/End 滚动；PDF 预览里 PageUp/PageDown 翻页，滚轮缩放和 0/1 同样可用。图片预览里 0 让图片重新适应窗口，1 按 100% 显示，滚轮最大放大倍数在设置里调。
@@ -45,7 +46,7 @@ plugins/peekrs-plugin-web       官方插件（WebView2：网页 / SVG / 音频 
 docs/plugin-abi.md     ABI 规范：字段、所有权、版本演进
 ```
 
-主程序模块划分：`app`（DPI 声明/COM/互斥体/消息循环）、`hook`（低级键盘钩子与过滤）、`selection`（从 shell 取选中项）、`host`（插件加载与分发）、`render`（内置图片/文本/PDF/Office 分派）、`pdf`（pdfium 动态加载与渲染）、`office`（Office 预览入口：优先托管系统预览处理器，失败回退导出 PDF 并缓存）、`office_host`（独立 STA 线程托管 Office 预览处理器）、`window`（唯一那个窗口 + 后台渲染）、`settings`（设置窗）、`config`（读写与发布配置）、`tray`（托盘图标、菜单、自启项）、`update`（关于与更新检查）。
+主程序模块划分：`app`（DPI 声明/COM/互斥体/消息循环）、`hook`（低级键盘钩子与过滤）、`selection`（从 shell 取选中项）、`host`（插件加载与分发）、`archive`（ZIP 压缩包目录清单与按条目解压预览）、`render`（内置图片/文本/PDF/Office/压缩包 分派）、`pdf`（pdfium 动态加载与渲染）、`office`（Office 预览入口：优先托管系统预览处理器，失败回退导出 PDF 并缓存）、`office_host`（独立 STA 线程托管 Office 预览处理器）、`window`（唯一那个窗口 + 后台渲染）、`settings`（设置窗）、`config`（读写与发布配置）、`tray`（托盘图标、菜单、自启项）、`update`（关于与更新检查）。
 
 ## 构建与运行
 
@@ -93,6 +94,7 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 - 查找只覆盖纯文本、代码和 Markdown 预览（PDF 仍只按页渲染成图片，不能选字或搜索）；没有“替换”和整词/正则选项，也不能像编辑器那样点进去改字。
 - PDF 只按页渲染成图片：不能选文字、不能搜索、没有连续滚动和目录书签，加密或损坏的文件给出错误提示。
 - Office 预览依赖本机装着的 Office / WPS / LibreOffice：没装任何一个就只能看到错误提示。优先走系统预览处理器时由对应的 Office 程序进程直接绘制，首次冷启动 Excel / PowerPoint 可能需要 1–3 秒（Word 通常更快），预览窗会先显示“正在生成预览…”；处理器不受支持或失败时自动回退到导出 PDF 路线（首次转换通常 3–10 秒，之后走缓存秒开）。托管预览里的滚动、切工作表等交互由系统预览处理器决定，peekrs 只负责把窗口放在屏幕正中并跟随缩放；不提供逐页翻页计数。导出 PDF 路线转换的是“打印版式”——Excel 按打印分页拆页，宽表可能被拆到多页；转不了的文件（加密、损坏）显示转换器报错。转换超时（90 秒）只杀掉转换进程本身，已在运行的 Word/WPS 文档窗口不受影响。
+- ZIP 预览只认领 `.zip`（使用 deflate / store 压缩，不支持 RAR / 7z / tar 等其它格式，也不支持加密 ZIP 的解压预览，列表仍可查看）；每个目录最多列出 60 项，超出时顶部仍显示真实总数；单击文件只解压该条目到 `%LOCALAPPDATA%\peekrs\cache\archive`，解压后超过 64 MB 的条目拒绝预览并给出提示；预览依赖的缓存文件按最近使用时间自动清理（上限 300 个 / 300 MB）。ZIP 内的文件按解压后的扩展名选择渲染器或插件，所以压缩包里的 Office 文档、音频等同样能预览。
 - 网页、音频与视频插件依赖 WebView2 运行时：Win11 自带，Win10 或精简系统可能需要装「Microsoft Edge WebView2 Runtime」。网页是完整的浏览器内核，脚本、联网、CSS 动画都会真的跑；播放格式取决于 WebView2 内置解码器（H.264/AAC 的 MP4、WebM/VP9 没问题，MKV/AVI/HEVC 等未认领，仍落到“没有预览”）。音频认领 MP3 / WAV / FLAC / M4A / AAC / OGG / Opus（实际解码仍看 WebView2 内置解码器），WMA / APE 等未认领；音频预览同样需要 WebView2 运行时。
 
 ## 路线图
@@ -106,6 +108,7 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 7. **0.12**（已完成）：更多文件管理器接入——第三方文件管理器上按空格也能预览，通用剪贴板桥接（保存 / 恢复旧剪贴板，异步不卡界面）。
 8. **0.13**（已完成）：托管系统 Office 预览处理器——按扩展名找本机注册的 Office 预览处理器（IPreviewHandler），在独立 STA 线程挂到内容容器上直接渲染，失败自动回退导出 PDF。
 9. **0.14**（已完成）：音频预览——WebView2 专用播放器页（播放/暂停、进度拖动、时长、深浅色主题、紧凑居中窗口），并修复宿主传给插件的深色标志固定为浅色的问题。
+10. **0.15**（已完成）：ZIP 压缩包预览——文件夹式清单、逐级进入子目录、文件解压后大小、单击条目按需解压并复用现有渲染器/插件预览、Backspace 原路返回。
 
 ## 与 QuickLook 的关系
 
