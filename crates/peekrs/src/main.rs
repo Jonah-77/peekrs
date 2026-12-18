@@ -11,7 +11,8 @@
 //! * [`host`] - loads plugins and dispatches previews to them;
 //! * [`render`] - built-in picture and text rendering;
 //! * [`pdf`] - PDF pages through pdfium, loaded at run time from `pdfium.dll`;
-//! * [`office`] - Office documents converted to PDF by an external converter;
+//! * [`office`] - Office documents: system preview handler, or PDF export;
+//! * [`office_host`] - hosts the system's Office preview handlers on an STA thread;
 //! * [`markdown`] - the small Markdown reader behind `.md` previews;
 //! * [`window`] - the one borderless preview window;
 //! * [`settings`] - the settings window opened from the tray;
@@ -28,6 +29,7 @@ mod host;
 mod log;
 mod markdown;
 mod office;
+mod office_host;
 mod pdf;
 mod render;
 mod selection;

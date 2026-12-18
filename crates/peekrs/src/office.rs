@@ -1,11 +1,18 @@
 //! Office previews (Word, Excel, PowerPoint).
 //!
-//! An Office file cannot be drawn by pdfium directly, so peekrs takes the
-//! pragmatic route: hand it to an external converter that knows how to lay it
-//! out, get a PDF back, and render that PDF with the same pdfium path used for
-//! `.pdf` files (so paging, zooming and the title band all come for free).
+//! Two routes, tried in order:
 //!
-//! Converters, in order:
+//! 1. The system preview handler Office registered for the file's extension
+//!    (`office_host`): it draws the document straight into the preview's
+//!    content container, using the installed Word / Excel / PowerPoint in a
+//!    separate apartment thread. No PDF export, and the layout is whatever the
+//!    installed application renders.
+//! 2. Fallback: hand the file to an external converter that knows how to lay
+//!    it out, get a PDF back, and render that PDF with the same pdfium path
+//!    used for `.pdf` files (so paging, zooming and the title band all come
+//!    for free).
+//!
+//! Converters for the fallback, in order:
 //!
 //! 1. Microsoft Office through COM (`Word.Application` & co.), or WPS Office
 //!    (`KWPS.Application` & co.) when Microsoft's is not installed;
@@ -29,7 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::render::Rendered;
+use crate::render::{HostTarget, Rendered};
 
 /// How long one converter gets before it is given up on.
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -76,8 +83,35 @@ impl OfficeKind {
 
 /// Built-in entry point: `None` when this is not an Office file, a `Message`
 /// explaining the failure when it is one but could not be converted.
-pub fn preview(path: &Path, index: usize) -> Option<Rendered> {
+pub fn preview(
+    path: &Path,
+    index: usize,
+    host: Option<HostTarget>,
+    generation: u64,
+) -> Option<Rendered> {
     let kind = OfficeKind::from_path(path)?;
+    if let Some(target) = host {
+        match crate::office_host::start(
+            path,
+            target.container,
+            target.width,
+            target.height,
+            generation,
+        ) {
+            Ok(token) => {
+                crate::log::write(&format!("Office 预览：{path:?} 使用系统预览处理器"));
+                return Some(Rendered::OfficeHost { host: token });
+            }
+            Err(message) => {
+                if !crate::window::is_current(generation) {
+                    return None;
+                }
+                crate::log::write(&format!(
+                    "Office 系统预览不可用，改为导出 PDF：{path:?}：{message}"
+                ));
+            }
+        }
+    }
     let pdf = match convert(path, kind) {
         Ok(pdf) => pdf,
         Err(message) => {

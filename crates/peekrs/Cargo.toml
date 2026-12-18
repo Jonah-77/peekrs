@@ -18,6 +18,7 @@ libloading.workspace = true
 image.workspace = true
 zip.workspace = true
 windows.workspace = true
+windows-core = "0.61"
 
 [build-dependencies]
 winresource = "0.1"

@@ -65,7 +65,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::host::Host;
 use crate::markdown;
-use crate::render::Rendered;
+use crate::render::{HostTarget, Rendered};
 use crate::theme::{self, Theme};
 
 /// Posted by the keyboard hook: toggle the preview for the current selection.
@@ -425,6 +425,9 @@ struct State {
     /// Child window a plugin created for this preview; released through the
     /// plugin when the preview closes or is replaced.
     child: Option<isize>,
+    /// Hosted system Office preview handler for this preview, identified by
+    /// its host thread's message window.
+    office_host: Option<isize>,
     /// Find bar (text previews only). `None` means the bar is closed.
     find: Option<FindState>,
     /// Last left click: when, where, and how many in a row - double and triple
@@ -459,6 +462,7 @@ impl Default for State {
             pdf: None,
             pdf_source: None,
             child: None,
+            office_host: None,
             find: None,
             last_click: None,
             title: String::new(),
@@ -912,9 +916,7 @@ impl State {
         };
         // A newer space press or arrow move has already superseded this result.
         if generation != self.generation {
-            if let Rendered::Hwnd { hwnd } = &rendered {
-                crate::host::release_window(*hwnd);
-            }
+            release_result(rendered);
             return;
         }
 
@@ -970,6 +972,10 @@ impl State {
                 self.child = Some(hwnd);
                 Content::Child
             }
+            Rendered::OfficeHost { host } => {
+                self.office_host = Some(host);
+                Content::Child
+            }
             Rendered::Folder { entries, total } => Content::Folder { entries, total },
             Rendered::Message(message) => Content::Message(message),
         };
@@ -994,6 +1000,9 @@ impl State {
     /// Tells the plugin that owned the child window on screen to tear it
     /// down, and hides the container it lived in.
     fn drop_child(&mut self) {
+        if let Some(host) = self.office_host.take() {
+            crate::office_host::close(host);
+        }
         if let Some(hwnd) = self.child.take() {
             crate::host::release_window(hwnd);
         }
@@ -1272,7 +1281,9 @@ impl State {
         if self.find.is_some() {
             self.place_find_edit();
         }
-        if matches!(self.content, Content::Child) && self.child.is_some() {
+        if matches!(self.content, Content::Child)
+            && (self.child.is_some() || self.office_host.is_some())
+        {
             unsafe {
                 let container = container();
                 if !container.0.is_null() {
@@ -1280,6 +1291,9 @@ impl State {
                     let _ = InvalidateRect(Some(container), None, true);
                 }
             }
+        }
+        if let Some(host) = self.office_host {
+            crate::office_host::resize(host);
         }
     }
 
@@ -1674,17 +1688,24 @@ fn render_file(
         return None;
     }
 
-    let rendered = catch_unwind(AssertUnwindSafe(|| crate::render::builtin(path)))
-        .unwrap_or(None)
-        .unwrap_or_else(|| {
-            Rendered::Message(format!("没有可以预览这个文件的方式：{}", path.display()))
-        });
+    let target = HostTarget {
+        container: parent,
+        width: content_width,
+        height: content_height,
+    };
+    let rendered = catch_unwind(AssertUnwindSafe(|| {
+        crate::render::builtin(path, Some(target), generation)
+    }))
+    .unwrap_or(None)
+    .unwrap_or_else(|| {
+        Rendered::Message(format!("没有可以预览这个文件的方式：{}", path.display()))
+    });
 
     Some((rendered, false))
 }
 
 /// True while `generation` is still the preview the user wants to see.
-fn is_current(generation: u64) -> bool {
+pub(crate) fn is_current(generation: u64) -> bool {
     CURRENT_GENERATION.load(Ordering::SeqCst) == generation
 }
 
@@ -1721,8 +1742,10 @@ fn deliver(generation: u64, window: isize, rendered: Rendered, from_plugin: bool
 }
 
 fn release_result(rendered: Rendered) {
-    if let Rendered::Hwnd { hwnd } = rendered {
-        crate::host::release_window(hwnd);
+    match rendered {
+        Rendered::Hwnd { hwnd } => crate::host::release_window(hwnd),
+        Rendered::OfficeHost { host } => crate::office_host::close(host),
+        _ => {}
     }
 }
 
@@ -2072,6 +2095,11 @@ unsafe extern "system" fn wndproc(
                 state.selection = None;
             });
             layout_container(hwnd);
+            with_state_mut(|state| {
+                if let Some(host) = state.office_host {
+                    crate::office_host::resize(host);
+                }
+            });
             with_state_mut(State::place_find_edit);
             LRESULT(0)
         }

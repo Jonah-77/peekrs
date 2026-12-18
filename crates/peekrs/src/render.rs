@@ -39,6 +39,9 @@ pub enum Rendered {
     /// A child window a plugin created inside the host's content container.
     /// The window stays on screen until the preview closes or is replaced.
     Hwnd { hwnd: isize },
+    /// A system Office preview handler hosted inside the content container.
+    /// `host` identifies the hosting thread's message window.
+    OfficeHost { host: isize },
     /// A short explanation instead of a preview.
     Message(String),
 }
@@ -63,16 +66,25 @@ pub fn image_fits_budget(width: u64, height: u64) -> bool {
         .is_some_and(|pixels| pixels <= MAX_IMAGE_PIXELS)
 }
 
+/// Where a hosted preview handler may draw: the content container and the
+/// size it currently has.
+#[derive(Clone, Copy)]
+pub struct HostTarget {
+    pub container: isize,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// Tries folders, then PDFs, then Office documents, then pictures, then text;
 /// `None` means "nothing to show".
-pub fn builtin(path: &Path) -> Option<Rendered> {
+pub fn builtin(path: &Path, host: Option<HostTarget>, generation: u64) -> Option<Rendered> {
     if let Some(rendered) = try_folder(path) {
         return Some(rendered);
     }
     if let Some(rendered) = crate::pdf::preview(path, 0) {
         return Some(rendered);
     }
-    if let Some(rendered) = crate::office::preview(path, 0) {
+    if let Some(rendered) = crate::office::preview(path, 0, host, generation) {
         return Some(rendered);
     }
     if let Some(rendered) = try_image(path) {
