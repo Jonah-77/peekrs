@@ -866,7 +866,11 @@ impl State {
 
         // The container has to be at its final size before the plugin runs so
         // the child window it creates is born with the right dimensions.
-        let (predicted_w, predicted_h) = fit_size(&Content::Child, self.dpi(), false, None);
+        let (predicted_w, predicted_h) = if is_audio_file(Some(&path)) {
+            audio_window_size(self.dpi())
+        } else {
+            fit_size(&Content::Child, self.dpi(), false, None)
+        };
         let area = content_area(
             &RECT {
                 left: 0,
@@ -1250,12 +1254,17 @@ impl State {
             }
         }
 
-        let (width, height) = fit_size(
-            &self.content,
-            self.dpi(),
-            !self.trail.is_empty(),
-            measured.as_ref().map(|layout| layout.total),
-        );
+        let (width, height) =
+            if matches!(self.content, Content::Child) && is_audio_file(self.path.as_deref()) {
+                audio_window_size(self.dpi())
+            } else {
+                fit_size(
+                    &self.content,
+                    self.dpi(),
+                    !self.trail.is_empty(),
+                    measured.as_ref().map(|layout| layout.total),
+                )
+            };
         let (x, y) = centered(width, height);
 
         self.rich = measured;
@@ -1668,7 +1677,7 @@ fn render_file(
                 path,
                 width,
                 height,
-                false,
+                crate::theme::is_dark(),
                 parent,
                 content_width,
                 content_height,
@@ -1857,6 +1866,26 @@ fn fit_size(
     }
 }
 
+/// Extensions the web plugin plays as audio; they get a compact player window.
+fn is_audio_file(path: Option<&Path>) -> bool {
+    path.and_then(|path| path.extension())
+        .map(|extension| {
+            matches!(
+                extension.to_string_lossy().to_ascii_lowercase().as_str(),
+                "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Audio previews are a player card, not a full-size web page.
+fn audio_window_size(dpi: u32) -> (i32, i32) {
+    let (_, _, work_w, work_h) = work_area();
+    let max_w = (work_w as f32 * 0.86) as i32;
+    let max_h = (work_h as f32 * 0.86) as i32;
+    (scale(640, dpi).min(max_w), scale(420, dpi).min(max_h))
+}
+
 fn scale(pixels: i32, dpi: u32) -> i32 {
     ((pixels as u32 * dpi) / 96) as i32
 }
@@ -1949,7 +1978,7 @@ fn kind_of(path: &Path) -> &'static str {
         "ppt" | "pptx" => "幻灯片",
         "zip" | "rar" | "7z" | "tar" | "gz" => "压缩包",
         "mp4" | "mkv" | "mov" | "m4v" | "avi" | "webm" => "视频",
-        "mp3" | "wav" | "flac" | "m4a" => "音频",
+        "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" => "音频",
         "lnk" => "快捷方式",
         "exe" | "dll" | "sys" => "程序",
         _ => "文件",

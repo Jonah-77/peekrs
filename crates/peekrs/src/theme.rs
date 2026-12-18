@@ -95,6 +95,12 @@ const LIGHT: Palette = Palette {
 /// lives in `config`.
 static LIGHT_MODE: AtomicU8 = AtomicU8::new(0);
 
+/// True while the resolved palette is dark; read by worker threads that ask
+/// plugins to render with the matching colours.
+pub fn is_dark() -> bool {
+    LIGHT_MODE.load(Ordering::Relaxed) == 0
+}
+
 pub fn current() -> &'static Palette {
     if LIGHT_MODE.load(Ordering::Relaxed) == 1 {
         &LIGHT

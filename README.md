@@ -4,7 +4,7 @@
 
 Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：插件生态很丰富，代价是进程一崩整套预览就没了，Office 文件还要等 Word/WPS 现场转换几十秒。peekrs 换个思路——核心用 Rust 直接操作 HWND，插件用一套带版本号的 C ABI，慢的活交给插件自己去后台做，核心永远不阻塞。
 
-> 状态：0.13.0。核心已经站稳——异步渲染、进程内不崩、托盘与自启都在；多选、图片缩放、深浅色、文本选中复制、设置界面、PDF 已在 0.6 补齐；0.7 加了 Office 预览（Word / Excel / PowerPoint，经外部转换器导出 PDF 再走 pdfium）；0.8 把插件 ABI 扩到能承载插件自己的子窗口，并带来官方网页 / 视频插件（WebView2）；0.9 补上了自然排序与文本预览内 Ctrl+F 查找；0.10 让“检查更新”从只提示升级为一键下载、解压、替换并自动重启；0.11 加上预览的内存预算：过大的图片和 PDF 直接给出原因，被跳过的预览不再白做，插件也交不出超出预算的位图；0.12 把手伸向第三方文件管理器——Total Commander、7-Zip、Directory Opus、Double Commander、XYplorer、FreeCommander、Q-Dir、Files、OneCommander、Multi Commander、Tablacus Explorer、NexusFile 上按空格也能预览；0.13 给 Office 加了“托管系统预览处理器”这条新路：优先用系统为本机 Word / Excel / PPT 注册的预览处理器直接画在预览窗里，更快也更像原版，处理器不可用时自动回退到导出 PDF 的旧路线。
+> 状态：0.14.0。核心已经站稳——异步渲染、进程内不崩、托盘与自启都在；多选、图片缩放、深浅色、文本选中复制、设置界面、PDF 已在 0.6 补齐；0.7 加了 Office 预览（Word / Excel / PowerPoint，经外部转换器导出 PDF 再走 pdfium）；0.8 把插件 ABI 扩到能承载插件自己的子窗口，并带来官方网页 / 视频插件（WebView2）；0.9 补上了自然排序与文本预览内 Ctrl+F 查找；0.10 让“检查更新”从只提示升级为一键下载、解压、替换并自动重启；0.11 加上预览的内存预算：过大的图片和 PDF 直接给出原因，被跳过的预览不再白做，插件也交不出超出预算的位图；0.12 把手伸向第三方文件管理器——Total Commander、7-Zip、Directory Opus、Double Commander、XYplorer、FreeCommander、Q-Dir、Files、OneCommander、Multi Commander、Tablacus Explorer、NexusFile 上按空格也能预览；0.13 给 Office 加了“托管系统预览处理器”这条新路：优先用系统为本机 Word / Excel / PPT 注册的预览处理器直接画在预览窗里，更快也更像原版，处理器不可用时自动回退到导出 PDF 的旧路线；0.14 补上音频预览——MP3 / WAV / FLAC / M4A / AAC / OGG / Opus 打开一个跟随深浅色主题的紧凑播放器，带播放/暂停、进度拖动和已播/总时长，同时修好了深色主题下插件收到的仍是浅色标志的问题。
 
 ## 现在能做什么
 
@@ -24,8 +24,8 @@ Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：
 - **PDF**：`.pdf` 走 pdfium（运行时加载 `pdfium.dll`，不编译进 exe），首页按窗口长边渲染成位图后和图片同一套缩放/平移逻辑；标题栏标出「第 N/M 页」，PageUp/PageDown 翻页，翻页时旧页留到新页就绪再替换。缺 `pdfium.dll` 时显示放置位置说明，不会崩。
 - **Office**：`.doc/.docx/.docm`、`.xls/.xlsx/.xlsm`、`.ppt/.pptx/.pptm` 优先走**托管系统 Office 预览处理器**——按文件扩展名查到本机注册的预览处理器（如 Microsoft Word / Excel / PowerPoint 的 previewer），在一个独立 STA 线程里把它挂到预览窗的内容容器上直接绘制：Word 正文、Excel 网格、PPT 首张幻灯片都保持原程序的排版，冷启动后基本 0.1–2.5 秒出图，不需要先导出 PDF。处理器没注册、创建失败、初始化失败或超时（20 秒）时自动回退到原来的“导出 PDF 再渲染”路线（外部转换器：Microsoft Office COM → WPS 的 KWPS/KET/KWPP → LibreOffice headless，独立 PowerShell 进程驱动，超时 90 秒，转换结果按「路径 + 大小 + 修改时间」缓存到 `%LOCALAPPDATA%\peekrs\cache\office`，上限 300 个 / 300 MB）；两条路都失败时给出具体原因。
 - **设置界面**：托盘菜单「设置…」打开一个居中的自绘小窗，四组胶囊选项即点即生效并写入配置：外观（跟随系统 / 深色 / 浅色）、预览键（空格 / Tab / ` ）、方向键翻页（开 / 关）、图片缩放上限（200% / 400% / 800% / 1600%）；改动立刻反映到托盘提示和已打开的预览窗，Esc 或点到窗外关闭。
-- **网页与视频（WebView2 插件）**：`.html/.htm/.mhtml` 直接按浏览器渲染，`.svg` 居中按背景色展示；`.mp4/.webm/.mov/.m4v` 用浏览器自带的播放器（居中黑底 + 原生进度条、音量、全屏）。它们不是截成图片，而是把插件自己的子窗口放进预览窗的内容区：能滚动、能点、能播放。需要本机有 Microsoft Edge WebView2 运行时（Win11 自带；缺失时显示一行提示并说明需要安装）。
-- **插件**：从 `plugins\*.dll` 与 `%LOCALAPPDATA%\peekrs\plugins\*.dll` 加载，按扩展名分发；官方插件有 `peekrs-plugin-torrent`（把种子文件渲染成一张摘要卡）和 `peekrs-plugin-web`（网页 / SVG / 视频）。插件结果可以是位图、文本，也可以是插件自己创建的子窗口（`kind::HWND`：宿主提供内容容器、负责尺寸与显隐，关闭时调 `release_window` 让插件拆掉窗口）。插件卡片同样是「标题栏 + 内容区」，窗口高度按行数收紧。
+- **网页、音频与视频（WebView2 插件）**：`.html/.htm/.mhtml` 直接按浏览器渲染，`.svg` 居中按背景色展示；`.mp4/.webm/.mov/.m4v` 用浏览器自带的播放器（居中黑底 + 原生进度条、音量、全屏）；`.mp3/.wav/.flac/.m4a/.aac/.ogg/.opus` 走专用音频页——窗口收紧为 640×420 的居中播放器（音符圆标、文件名、播放/暂停按钮、可拖动进度条、已播/总时长），底色与强调色跟随深浅色主题，加载完会尝试自动播放（被浏览器策略拦截时点一下播放即可），显示总时长即可确认文件能解码。它们不是截成图片，而是把插件自己的子窗口放进预览窗的内容区：能滚动、能点、能播放。需要本机有 Microsoft Edge WebView2 运行时（Win11 自带；缺失时显示一行提示并说明需要安装）。
+- **插件**：从 `plugins\*.dll` 与 `%LOCALAPPDATA%\peekrs\plugins\*.dll` 加载，按扩展名分发；官方插件有 `peekrs-plugin-torrent`（把种子文件渲染成一张摘要卡）和 `peekrs-plugin-web`（网页 / SVG / 音频 / 视频）。插件结果可以是位图、文本，也可以是插件自己创建的子窗口（`kind::HWND`：宿主提供内容容器、负责尺寸与显隐，关闭时调 `release_window` 让插件拆掉窗口）。插件卡片同样是「标题栏 + 内容区」，窗口高度按行数收紧。
 - **托盘**：常驻程序图标（图标内嵌在 exe 里，资源管理器、任务栏、托盘一致），菜单里是「关于 / 检查更新 / 设置… / 外观（跟随系统 · 深色 · 浅色） / 开机自动运行 / 退出」，悬停提示带当前预览键。自启写 `HKCU\...\Run`。
 - **多选**：一次选中多个文件按空格，先看第一个，标题栏标出 `1/5`；←/→ 只在这几个选中项之间走，不会顺到同目录的其他文件。
 - **深浅色**：深色 / 浅色 / 跟随系统（读 `AppsUseLightTheme`）三档；托盘里改完立刻重绘并写进设置文件，系统自己换主题时（`WM_SETTINGCHANGE`）也会跟上。
@@ -41,7 +41,7 @@ Windows 上的空格预览有很多实现，但主流那个是 .NET + WPF 的：
 crates/peekrs-abi     插件 ABI：PreviewRequest / PreviewResult / PluginVTable
 crates/peekrs         主程序：热键、单实例、预览窗、内置渲染、插件加载
 plugins/peekrs-plugin-torrent   示例插件（bencode 解析 + 摘要卡）
-plugins/peekrs-plugin-web       官方插件（WebView2：网页 / SVG / 视频，返回子窗口）
+plugins/peekrs-plugin-web       官方插件（WebView2：网页 / SVG / 音频 / 视频，返回子窗口）
 docs/plugin-abi.md     ABI 规范：字段、所有权、版本演进
 ```
 
@@ -93,7 +93,7 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 - 查找只覆盖纯文本、代码和 Markdown 预览（PDF 仍只按页渲染成图片，不能选字或搜索）；没有“替换”和整词/正则选项，也不能像编辑器那样点进去改字。
 - PDF 只按页渲染成图片：不能选文字、不能搜索、没有连续滚动和目录书签，加密或损坏的文件给出错误提示。
 - Office 预览依赖本机装着的 Office / WPS / LibreOffice：没装任何一个就只能看到错误提示。优先走系统预览处理器时由对应的 Office 程序进程直接绘制，首次冷启动 Excel / PowerPoint 可能需要 1–3 秒（Word 通常更快），预览窗会先显示“正在生成预览…”；处理器不受支持或失败时自动回退到导出 PDF 路线（首次转换通常 3–10 秒，之后走缓存秒开）。托管预览里的滚动、切工作表等交互由系统预览处理器决定，peekrs 只负责把窗口放在屏幕正中并跟随缩放；不提供逐页翻页计数。导出 PDF 路线转换的是“打印版式”——Excel 按打印分页拆页，宽表可能被拆到多页；转不了的文件（加密、损坏）显示转换器报错。转换超时（90 秒）只杀掉转换进程本身，已在运行的 Word/WPS 文档窗口不受影响。
-- 网页与视频插件依赖 WebView2 运行时：Win11 自带，Win10 或精简系统可能需要装「Microsoft Edge WebView2 Runtime」。网页是完整的浏览器内核，脚本、联网、CSS 动画都会真的跑；播放格式取决于 WebView2 内置解码器（H.264/AAC 的 MP4、WebM/VP9 没问题，MKV/AVI/HEVC 等未认领，仍落到“没有预览”。
+- 网页、音频与视频插件依赖 WebView2 运行时：Win11 自带，Win10 或精简系统可能需要装「Microsoft Edge WebView2 Runtime」。网页是完整的浏览器内核，脚本、联网、CSS 动画都会真的跑；播放格式取决于 WebView2 内置解码器（H.264/AAC 的 MP4、WebM/VP9 没问题，MKV/AVI/HEVC 等未认领，仍落到“没有预览”）。音频认领 MP3 / WAV / FLAC / M4A / AAC / OGG / Opus（实际解码仍看 WebView2 内置解码器），WMA / APE 等未认领；音频预览同样需要 WebView2 运行时。
 
 ## 路线图
 
@@ -105,6 +105,7 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable
 6. **0.11**（已完成）：内存 / 大图预算——渲染按代际取消，过期结果直接丢弃；图片解码设定像素与分配上限；PDF 整文档与单页尺寸受控；插件返回的位图在复制前校验大小并整理行跨度。
 7. **0.12**（已完成）：更多文件管理器接入——第三方文件管理器上按空格也能预览，通用剪贴板桥接（保存 / 恢复旧剪贴板，异步不卡界面）。
 8. **0.13**（已完成）：托管系统 Office 预览处理器——按扩展名找本机注册的 Office 预览处理器（IPreviewHandler），在独立 STA 线程挂到内容容器上直接渲染，失败自动回退导出 PDF。
+9. **0.14**（已完成）：音频预览——WebView2 专用播放器页（播放/暂停、进度拖动、时长、深浅色主题、紧凑居中窗口），并修复宿主传给插件的深色标志固定为浅色的问题。
 
 ## 与 QuickLook 的关系
 
