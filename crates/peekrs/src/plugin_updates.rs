@@ -49,14 +49,14 @@ pub const OFFICIAL_PLUGINS: [OfficialPlugin; 4] = [
         name: "网页与媒体",
         bundled: true,
         formats: ".html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv",
-        description: "使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音频和视频；依赖本机已安装的 WebView2 运行时。",
+        description: "使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音频和视频；依赖本机 WebView2 运行时。",
     },
     OfficialPlugin {
         id: "fonts",
         name: "字体预览",
         bundled: false,
         formats: ".ttf .otf .ttc .otc .woff .woff2",
-        description: "用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2。",
+        description: "用字体本身绘制样张，支持 TrueType / OpenType 单字体、合集与 WOFF、WOFF2。",
     },
     OfficialPlugin {
         id: "ebook",
