@@ -694,6 +694,48 @@ struct PdfScrollBar {
     range: i32,
 }
 
+/// Shared overlay geometry for plain text and Markdown previews. Returns
+/// `None` when everything already fits, so no bar is shown for short files.
+fn text_overlay_scrollbar(
+    area: RECT,
+    dpi: u32,
+    viewport: i32,
+    total: i32,
+    scroll: i32,
+) -> Option<PdfScrollBar> {
+    if total <= viewport {
+        return None;
+    }
+    let thickness = scale(8, dpi).max(6);
+    let margin = scale(4, dpi);
+    let track = RECT {
+        left: area.right - margin - thickness,
+        top: area.top + margin,
+        right: area.right - margin,
+        bottom: area.bottom - margin,
+    };
+    let track_h = (track.bottom - track.top).max(1);
+    let max_scroll = (total - viewport).max(1);
+    let content_h = track_h + max_scroll;
+    let thumb_h = ((track_h as f32 * track_h as f32 / content_h as f32).round() as i32)
+        .max(scale(30, dpi))
+        .min(track_h);
+    let travel = (track_h - thumb_h).max(0);
+    let top = track.top
+        + ((scroll.clamp(0, max_scroll) as f32 / max_scroll as f32) * travel as f32).round() as i32;
+    Some(PdfScrollBar {
+        track,
+        thumb: RECT {
+            left: track.left,
+            top,
+            right: track.right,
+            bottom: top + thumb_h,
+        },
+        vertical: true,
+        range: max_scroll,
+    })
+}
+
 /// A GDI DIB section holding premultiplied BGRA pixels. Windows' `AlphaBlend`
 /// requires premultiplied alpha when `AC_SRC_ALPHA` is set, so transparent
 /// pictures keep this bitmap instead of copying the pixels on every repaint.
@@ -5426,6 +5468,62 @@ impl State {
         }
     }
 
+    /// Overlay vertical scrollbar for plain text and Markdown previews. It
+    /// uses the same geometry and colours as the PDF bars so every scrollable
+    /// preview has a visible, draggable thumb inside the card.
+    fn text_scrollbar(&self) -> Option<PdfScrollBar> {
+        if !matches!(self.content, Content::Text { .. }) {
+            return None;
+        }
+        let dpi = self.dpi();
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let full_area = content_area(&client, dpi);
+        let area = if self.find.is_some() {
+            RECT {
+                bottom: (find_bar_rect(&full_area, dpi).top - scale(6, dpi)).max(full_area.top),
+                ..full_area
+            }
+        } else {
+            full_area
+        };
+        let pad = scale(TEXT_PADDING, dpi);
+        let viewport = ((area.bottom - area.top) - pad * 2).max(1);
+        let total = if let Some(layout) = self.rich.as_ref() {
+            layout.total
+        } else {
+            let layout = self.text.as_ref()?;
+            layout.lines.len() as i32 * layout.line_height
+        };
+        text_overlay_scrollbar(area, dpi, viewport, total, self.scroll)
+    }
+
+    fn drag_text_scrollbar_to(&mut self, y: i32) {
+        let Some(drag) = self.pdf_scroll_drag.as_ref() else {
+            return;
+        };
+        let grab = drag.grab;
+        let Some(bar) = self.text_scrollbar() else {
+            return;
+        };
+        let thumb_size = bar.thumb.bottom - bar.thumb.top;
+        let travel = ((bar.track.bottom - bar.track.top) - thumb_size).max(0);
+        let offset = (y - grab - bar.track.top).clamp(0, travel);
+        let ratio = if travel <= 0 {
+            0.0
+        } else {
+            offset as f32 / travel as f32
+        };
+        self.scroll = (ratio * bar.range as f32).round() as i32;
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
     /// Overlay scrollbars shown only when the PDF actually overflows: a
     /// vertical bar for long documents / zoomed pages, a horizontal bar when
     /// zoomed wider than the viewport.
@@ -5589,6 +5687,35 @@ impl State {
     /// Starts dragging a PDF scrollbar if the click landed on one. Returns true
     /// when the click was consumed.
     fn begin_pdf_scrollbar_drag(&mut self, x: i32, y: i32) -> bool {
+        if matches!(self.content, Content::Text { .. }) {
+            let Some(bar) = self.text_scrollbar() else {
+                return false;
+            };
+            if x < bar.track.left
+                || x >= bar.track.right
+                || y < bar.track.top
+                || y >= bar.track.bottom
+            {
+                return false;
+            }
+            let on_thumb = y >= bar.thumb.top && y < bar.thumb.bottom;
+            let grab = if on_thumb {
+                y - bar.thumb.top
+            } else {
+                ((bar.thumb.bottom - bar.thumb.top) / 2).max(1)
+            };
+            self.pdf_scroll_drag = Some(PdfScrollDrag {
+                axis: PdfScrollAxis::Vertical,
+                grab,
+            });
+            unsafe {
+                let _ = SetCapture(self.hwnd);
+            }
+            if !on_thumb {
+                self.drag_text_scrollbar_to(y);
+            }
+            return true;
+        }
         if matches!(self.content, Content::Folder { .. }) {
             let Some(geometry) = self.folder_grid_geometry() else {
                 return false;
@@ -5635,6 +5762,10 @@ impl State {
     }
 
     fn drag_pdf_scrollbar_to(&mut self, x: i32, y: i32) {
+        if matches!(self.content, Content::Text { .. }) {
+            self.drag_text_scrollbar_to(y);
+            return;
+        }
         if matches!(self.content, Content::Folder { .. }) {
             self.drag_folder_scrollbar_to(x, y);
             return;
@@ -7652,6 +7783,12 @@ unsafe extern "system" fn wndproc(
                     repaint = true;
                     return;
                 }
+                if matches!(state.content, Content::Text { .. })
+                    && state.begin_pdf_scrollbar_drag(x, y)
+                {
+                    repaint = true;
+                    return;
+                }
                 if !matches!(state.content, Content::Text { .. }) {
                     return;
                 }
@@ -8616,6 +8753,13 @@ fn draw_client(hwnd: HWND, device: HDC) {
                 }
             }
 
+            if matches!(state.content, Content::Text { .. }) {
+                if let Some(bar) = state.text_scrollbar() {
+                    fill_round_rect(device, &bar.track, scale(4, dpi), palette.header_bg);
+                    fill_round_rect(device, &bar.thumb, scale(4, dpi), palette.dim_fg);
+                }
+            }
+
             if find_open {
                 if let Some(find) = state.find.as_ref() {
                     let (count, current, searching) = if state.pdf.is_some() {
@@ -9410,33 +9554,6 @@ unsafe fn draw_text(
     }
 
     SelectObject(hdc, previous);
-
-    // A 4 px thumb on the right edge: the window has no scrollbar, but a wall of
-    // text with no cue about how much is left feels broken.
-    if total > viewport {
-        let track = RECT {
-            left: area.right + scale(4, dpi),
-            top: area.top,
-            right: area.right + scale(8, dpi),
-            bottom: area.bottom,
-        };
-        fill(hdc, &track, theme::current().rule);
-
-        let thumb_height = ((viewport * viewport) / total).max(scale(28, dpi));
-        let travel = (viewport - thumb_height).max(0);
-        let offset = if total > viewport {
-            (travel as i64 * *scroll as i64 / (total - viewport) as i64) as i32
-        } else {
-            0
-        };
-        let thumb = RECT {
-            left: track.left,
-            top: area.top + offset,
-            right: track.right,
-            bottom: area.top + offset + thumb_height,
-        };
-        fill(hdc, &thumb, theme::current().dim_fg);
-    }
 }
 
 /// Breaks `body` into lines that fit `width` pixels, using the real font
@@ -9831,29 +9948,6 @@ unsafe fn draw_markdown(
         }
 
         y += line.height;
-    }
-
-    // Same hairline scroll indicator as the plain text path.
-    if layout.total > viewport {
-        let track = RECT {
-            left: area.right + scale(4, dpi),
-            top: area.top,
-            right: area.right + scale(8, dpi),
-            bottom: area.bottom,
-        };
-        fill(hdc, &track, theme::current().rule);
-
-        let thumb_height = ((viewport * viewport) / layout.total).max(scale(28, dpi));
-        let travel = (viewport - thumb_height).max(0);
-        let offset =
-            (travel as i64 * *scroll as i64 / (layout.total - viewport).max(1) as i64) as i32;
-        let thumb = RECT {
-            left: track.left,
-            top: area.top + offset,
-            right: track.right,
-            bottom: area.top + offset + thumb_height,
-        };
-        fill(hdc, &thumb, theme::current().dim_fg);
     }
 }
 
@@ -12579,6 +12673,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_scrollbar_stays_inside_the_card_and_tracks_progress() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 300,
+        };
+        assert!(text_overlay_scrollbar(area, 96, 300, 300, 0).is_none());
+
+        let top = text_overlay_scrollbar(area, 96, 300, 900, 0).unwrap();
+        let bottom = text_overlay_scrollbar(area, 96, 300, 900, 600).unwrap();
+        assert!(top.track.left >= area.left);
+        assert!(top.track.right <= area.right);
+        assert!(top.track.top >= area.top);
+        assert!(top.track.bottom <= area.bottom);
+        assert_eq!(top.range, 600);
+        assert!(bottom.thumb.top > top.thumb.top);
+        assert!(bottom.thumb.bottom <= bottom.track.bottom);
+    }
 
     fn units(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
