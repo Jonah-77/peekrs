@@ -2200,19 +2200,23 @@ unsafe fn draw_plugins(
     plugin_ui: &PluginUi,
     hits: &mut Vec<(Hit, RECT)>,
 ) {
-    let pad = scale(16, dpi);
+    let pad_x = scale(16, dpi);
     let card = RECT {
         left,
         top,
         right,
-        bottom: top + scale(448, dpi),
+        bottom: top + scale(458, dpi),
     };
     fill_round_rect(hdc, &card, scale(CARD_RADIUS, dpi), palette.background);
     stroke_round_rect(hdc, &card, scale(CARD_RADIUS, dpi), palette.rule);
 
-    let inner_left = left + pad;
-    let inner_right = right - pad;
+    let inner_left = left + pad_x;
+    let inner_right = right - pad_x;
     let inner_w = inner_right - inner_left;
+    let row_pad_y = scale(10, dpi);
+    let title_h = scale(20, dpi);
+    let line_gap = scale(1, dpi);
+    let hint_min_h = scale(16, dpi);
     let mut y = top + scale(14, dpi);
 
     // Header row: title, latest-version hint and the refresh button.
@@ -2226,15 +2230,15 @@ unsafe fn draw_plugins(
     let check_h = scale(28, dpi);
     let check_button = RECT {
         left: inner_right - check_w,
-        top: y + scale(2, dpi),
+        top: y,
         right: inner_right,
-        bottom: y + scale(2, dpi) + check_h,
+        bottom: y + check_h,
     };
     let mut heading = RECT {
         left: inner_left,
         top: y,
-        right: inner_right,
-        bottom: y + scale(32, dpi),
+        right: check_button.left - scale(10, dpi),
+        bottom: y + check_h,
     };
     draw_text(
         hdc,
@@ -2249,7 +2253,7 @@ unsafe fn draw_plugins(
         left: inner_left + heading_w + scale(12, dpi),
         top: y,
         right: check_button.left - scale(10, dpi),
-        bottom: y + scale(32, dpi),
+        bottom: y + check_h,
     };
     let (status_text, status_color) = if plugin_ui.checking {
         ("正在检查官方插件发布…".to_string(), palette.accent)
@@ -2296,28 +2300,38 @@ unsafe fn draw_plugins(
     if check_enabled {
         hits.push((Hit::CheckPlugins, check_button));
     }
-    y += scale(34, dpi);
+    y += check_h;
 
-    // Bundled plugins.
+    let header_line = RECT {
+        left: inner_left,
+        top: y + scale(4, dpi),
+        right: inner_right,
+        bottom: y + scale(4, dpi) + 1,
+    };
+    fill_rect(hdc, &header_line, palette.rule);
+    y += scale(4, dpi) + 1 + scale(6, dpi);
+
+    // Section 1: bundled plugins, one clean list row per plugin.
+    let caption_h = scale(18, dpi);
     let mut section = RECT {
         left: inner_left,
         top: y,
         right: inner_right,
-        bottom: y + scale(18, dpi),
+        bottom: y + caption_h,
     };
     draw_text(
         hdc,
         "随主程序内置",
         &mut section,
-        fonts.section,
-        palette.title_fg,
+        fonts.option,
+        palette.body_fg,
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
     let mut section_hint = RECT {
         left: inner_left,
         top: y,
         right: inner_right,
-        bottom: y + scale(18, dpi),
+        bottom: y + caption_h,
     };
     draw_text(
         hdc,
@@ -2327,33 +2341,32 @@ unsafe fn draw_plugins(
         palette.dim_fg,
         DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
-    y += scale(18, dpi);
+    y += caption_h + scale(2, dpi);
 
-    let gap = scale(10, dpi);
-    let builtin_w = (inner_w - gap) / 2;
-    let builtin_h = scale(90, dpi);
+    let bundled_count = crate::plugin_updates::OFFICIAL_PLUGINS
+        .iter()
+        .filter(|plugin| plugin.bundled)
+        .count();
     for (index, plugin) in crate::plugin_updates::OFFICIAL_PLUGINS
         .iter()
         .filter(|plugin| plugin.bundled)
         .enumerate()
     {
-        let x = inner_left + index as i32 * (builtin_w + gap);
-        let rect = RECT {
-            left: x,
-            top: y,
-            right: x + builtin_w,
-            bottom: y + builtin_h,
-        };
-        fill_round_rect(hdc, &rect, scale(10, dpi), group_bg());
-        stroke_round_rect(hdc, &rect, scale(10, dpi), palette.rule);
-        let text_left = rect.left + scale(12, dpi);
-        let text_right = rect.right - scale(12, dpi);
+        let formats_text = format!("支持 {}", plugin.formats);
+        let formats_h =
+            measure_wrapped_height(hdc, &formats_text, fonts.hint, inner_w).max(hint_min_h);
+        let description_h =
+            measure_wrapped_height(hdc, plugin.description, fonts.hint, inner_w).max(hint_min_h);
+        let row_h =
+            row_pad_y + title_h + line_gap + formats_h + line_gap + description_h + row_pad_y;
 
+        let title_top = y + row_pad_y;
+        let name_w = measure_text(hdc, plugin.name, fonts.section);
         let mut title = RECT {
-            left: text_left,
-            top: rect.top + scale(9, dpi),
-            right: text_right,
-            bottom: rect.top + scale(29, dpi),
+            left: inner_left,
+            top: title_top,
+            right: (inner_left + name_w + scale(8, dpi)).min(inner_right),
+            bottom: title_top + title_h,
         };
         draw_text(
             hdc,
@@ -2363,11 +2376,12 @@ unsafe fn draw_plugins(
             palette.title_fg,
             DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
+        let meta_left = (inner_left + name_w + scale(10, dpi)).min(inner_right);
         let mut meta = RECT {
-            left: text_left,
-            top: rect.top + scale(31, dpi),
-            right: text_right,
-            bottom: rect.top + scale(47, dpi),
+            left: meta_left,
+            top: title_top,
+            right: inner_right,
+            bottom: title_top + title_h,
         };
         draw_text(
             hdc,
@@ -2377,25 +2391,29 @@ unsafe fn draw_plugins(
             palette.accent,
             DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
+
+        let formats_top = title_top + title_h + line_gap;
         let mut formats = RECT {
-            left: text_left,
-            top: rect.top + scale(48, dpi),
-            right: text_right,
-            bottom: rect.top + scale(64, dpi),
+            left: inner_left,
+            top: formats_top,
+            right: inner_right,
+            bottom: formats_top + formats_h,
         };
         draw_text(
             hdc,
-            &format!("支持 {}", plugin.formats),
+            &formats_text,
             &mut formats,
             fonts.hint,
             palette.body_fg,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
         );
+
+        let description_top = formats_top + formats_h + line_gap;
         let mut description = RECT {
-            left: text_left,
-            top: rect.top + scale(66, dpi),
-            right: text_right,
-            bottom: rect.bottom - scale(7, dpi),
+            left: inner_left,
+            top: description_top,
+            right: inner_right,
+            bottom: description_top + description_h,
         };
         draw_text(
             hdc,
@@ -2403,31 +2421,42 @@ unsafe fn draw_plugins(
             &mut description,
             fonts.hint,
             palette.dim_fg,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
         );
-    }
-    y += builtin_h + scale(10, dpi);
 
-    // Optional plugins.
+        y += row_h;
+        if index + 1 < bundled_count {
+            let separator = RECT {
+                left: inner_left,
+                top: y,
+                right: inner_right,
+                bottom: y + 1,
+            };
+            fill_rect(hdc, &separator, palette.rule);
+        }
+    }
+    y += scale(8, dpi);
+
+    // Section 2: optional plugins with their install / update action.
     let mut section = RECT {
         left: inner_left,
         top: y,
         right: inner_right,
-        bottom: y + scale(18, dpi),
+        bottom: y + caption_h,
     };
     draw_text(
         hdc,
         "按需安装",
         &mut section,
-        fonts.section,
-        palette.title_fg,
+        fonts.option,
+        palette.body_fg,
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
     let mut section_hint = RECT {
         left: inner_left,
         top: y,
         right: inner_right,
-        bottom: y + scale(18, dpi),
+        bottom: y + caption_h,
     };
     draw_text(
         hdc,
@@ -2437,23 +2466,19 @@ unsafe fn draw_plugins(
         palette.dim_fg,
         DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
-    y += scale(18, dpi);
+    y += caption_h + scale(2, dpi);
 
-    let optional_h = scale(104, dpi);
-    let optional_gap = scale(8, dpi);
-    for plugin in crate::plugin_updates::OFFICIAL_PLUGINS
+    let optional_count = crate::plugin_updates::OFFICIAL_PLUGINS
         .iter()
         .filter(|plugin| !plugin.bundled)
+        .count();
+    let button_w = scale(88, dpi);
+    let button_h = scale(30, dpi);
+    for (index, plugin) in crate::plugin_updates::OFFICIAL_PLUGINS
+        .iter()
+        .filter(|plugin| !plugin.bundled)
+        .enumerate()
     {
-        let rect = RECT {
-            left: inner_left,
-            top: y,
-            right: inner_right,
-            bottom: y + optional_h,
-        };
-        fill_round_rect(hdc, &rect, scale(10, dpi), group_bg());
-        stroke_round_rect(hdc, &rect, scale(10, dpi), palette.rule);
-
         let installed = plugin_ui.installed.get(plugin.id);
         let pending = plugin_ui.pending.get(plugin.id);
         let asset = plugin_ui.assets.iter().find(|asset| asset.id == plugin.id);
@@ -2476,32 +2501,6 @@ unsafe fn draw_plugins(
             ("不可用", false, false)
         };
 
-        let button_w = scale(88, dpi);
-        let button_h = scale(30, dpi);
-        let button = RECT {
-            left: rect.right - scale(14, dpi) - button_w,
-            top: rect.top + scale(12, dpi),
-            right: rect.right - scale(14, dpi),
-            bottom: rect.top + scale(12, dpi) + button_h,
-        };
-        let text_left = rect.left + scale(14, dpi);
-        let text_right = button.left - scale(14, dpi);
-
-        let mut title = RECT {
-            left: text_left,
-            top: rect.top + scale(9, dpi),
-            right: text_right,
-            bottom: rect.top + scale(29, dpi),
-        };
-        draw_text(
-            hdc,
-            plugin.name,
-            &mut title,
-            fonts.section,
-            palette.title_fg,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-
         let meta_text = if active {
             "正在下载、校验并安装…".to_string()
         } else if let Some(version) = pending {
@@ -2519,11 +2518,52 @@ unsafe fn draw_plugins(
                 (None, None) => "未安装 · 尚未检查更新".to_string(),
             }
         };
+
+        let text_right = inner_right - button_w - scale(14, dpi);
+        let text_w = (text_right - inner_left).max(scale(80, dpi));
+        let formats_text = format!("支持 {}", plugin.formats);
+        let formats_h =
+            measure_wrapped_height(hdc, &formats_text, fonts.hint, text_w).max(hint_min_h);
+        let (description_text, description_color) = match plugin_ui.notes.get(plugin.id) {
+            Some(PluginNote::Ok(message)) => (message.as_str(), success_fg()),
+            Some(PluginNote::Error(message)) => (message.as_str(), error_fg()),
+            None => (plugin.description, palette.dim_fg),
+        };
+        let description_h =
+            measure_wrapped_height(hdc, description_text, fonts.hint, text_w).max(hint_min_h);
+        let row_h =
+            row_pad_y + title_h + line_gap + formats_h + line_gap + description_h + row_pad_y;
+
+        let button_top = y + ((row_h - button_h) / 2).max(0);
+        let button = RECT {
+            left: inner_right - button_w,
+            top: button_top,
+            right: inner_right,
+            bottom: button_top + button_h,
+        };
+
+        let title_top = y + row_pad_y;
+        let name_w = measure_text(hdc, plugin.name, fonts.section);
+        let mut title = RECT {
+            left: inner_left,
+            top: title_top,
+            right: (inner_left + name_w + scale(8, dpi)).min(text_right),
+            bottom: title_top + title_h,
+        };
+        draw_text(
+            hdc,
+            plugin.name,
+            &mut title,
+            fonts.section,
+            palette.title_fg,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        let meta_left = (inner_left + name_w + scale(10, dpi)).min(text_right);
         let mut meta = RECT {
-            left: text_left,
-            top: rect.top + scale(32, dpi),
+            left: meta_left,
+            top: title_top,
             right: text_right,
-            bottom: rect.top + scale(48, dpi),
+            bottom: title_top + title_h,
         };
         draw_text(
             hdc,
@@ -2538,31 +2578,28 @@ unsafe fn draw_plugins(
             DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
 
+        let formats_top = title_top + title_h + line_gap;
         let mut formats = RECT {
-            left: text_left,
-            top: rect.top + scale(49, dpi),
+            left: inner_left,
+            top: formats_top,
             right: text_right,
-            bottom: rect.top + scale(65, dpi),
+            bottom: formats_top + formats_h,
         };
         draw_text(
             hdc,
-            &format!("支持 {}", plugin.formats),
+            &formats_text,
             &mut formats,
             fonts.hint,
             palette.body_fg,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
         );
 
-        let (description_text, description_color) = match plugin_ui.notes.get(plugin.id) {
-            Some(PluginNote::Ok(message)) => (message.as_str(), success_fg()),
-            Some(PluginNote::Error(message)) => (message.as_str(), error_fg()),
-            None => (plugin.description, palette.dim_fg),
-        };
+        let description_top = formats_top + formats_h + line_gap;
         let mut description = RECT {
-            left: text_left,
-            top: rect.top + scale(68, dpi),
+            left: inner_left,
+            top: description_top,
             right: text_right,
-            bottom: rect.bottom - scale(4, dpi),
+            bottom: description_top + description_h,
         };
         draw_text(
             hdc,
@@ -2607,10 +2644,19 @@ unsafe fn draw_plugins(
         if button_enabled {
             hits.push((Hit::PluginAction(plugin.id), button));
         }
-        y += optional_h + optional_gap;
+
+        y += row_h;
+        if index + 1 < optional_count {
+            let separator = RECT {
+                left: inner_left,
+                top: y,
+                right: inner_right,
+                bottom: y + 1,
+            };
+            fill_rect(hdc, &separator, palette.rule);
+        }
     }
 
-    let footer_top = card.bottom - scale(24, dpi);
     let (footer_text, footer_color) = if let Some(error) = &plugin_ui.check_error {
         (format!("检查更新失败：{error}"), error_fg())
     } else {
@@ -2620,11 +2666,14 @@ unsafe fn draw_plugins(
             palette.dim_fg,
         )
     };
+    let footer_h = measure_wrapped_height(hdc, &footer_text, fonts.hint, inner_w).max(hint_min_h);
+    let footer_bottom = card.bottom - scale(8, dpi);
+    let footer_top = footer_bottom - footer_h;
     let mut footer = RECT {
         left: inner_left,
         top: footer_top,
         right: inner_right,
-        bottom: footer_top + scale(18, dpi),
+        bottom: footer_bottom,
     };
     draw_text(
         hdc,
@@ -2632,7 +2681,7 @@ unsafe fn draw_plugins(
         &mut footer,
         fonts.hint,
         footer_color,
-        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
     );
 }
 
