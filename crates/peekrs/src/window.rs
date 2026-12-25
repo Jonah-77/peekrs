@@ -1921,12 +1921,20 @@ unsafe extern "system" fn office_wheel_hook_proc(
     }
     if code >= 0
         && (wparam.0 == WM_MOUSEWHEEL as usize || wparam.0 == WM_MOUSEHWHEEL as usize)
-        && with_state(|state| state.office_host.is_some()).unwrap_or(false)
-    {
+        {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let container = container();
         let mut rect = RECT::default();
-        if !container.0.is_null()
+        let over_own_surface = with_state(|state| {
+            if state.office_host.is_none() {
+                return false;
+            }
+            let under = WindowFromPoint(info.pt);
+            under == state.hwnd || unsafe { IsChild(state.hwnd, under).as_bool() }
+        })
+        .unwrap_or(false);
+        if over_own_surface
+            && !container.0.is_null()
             && IsWindowVisible(container).as_bool()
             && GetWindowRect(container, &mut rect).is_ok()
             && info.pt.x >= rect.left
@@ -3144,7 +3152,10 @@ impl State {
             // in place, keeping the window rect, until `apply_pending` swaps in
             // the real content.
             if matches!(self.content, Content::Folder { .. }) {
-                self.content = Content::Message(String::new());
+                // Keep the current rect but show the loading text instead of a
+                // blank card; slow formats such as Word would otherwise look
+                // empty for several seconds after leaving a folder preview.
+                self.content = Content::Message(self.loading_text.clone());
                 self.rows.clear();
                 self.hover = None;
                 self.folder_press = None;
@@ -7242,7 +7253,7 @@ fn is_markdown(path: Option<&Path>) -> bool {
 fn loading_message(path: &Path) -> String {
     if crate::office::OfficeKind::from_path(path).is_some() {
         return match crate::office::OfficeKind::from_path(path) {
-            Some(crate::office::OfficeKind::Word) => "正在调用本机 Word/WPS 文字预览组件…",
+            Some(crate::office::OfficeKind::Word) => "正在导出 Word 页面并生成预览…",
             Some(crate::office::OfficeKind::Excel) => "正在调用本机 Excel/WPS 表格预览组件…",
             Some(crate::office::OfficeKind::PowerPoint) => {
                 "正在调用本机 PowerPoint/WPS 演示预览组件…"
