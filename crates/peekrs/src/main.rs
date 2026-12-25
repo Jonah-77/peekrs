@@ -55,6 +55,7 @@ mod tray;
 mod update;
 mod wic;
 mod window;
+mod word_pdf;
 
 fn main() {
     if let Err(message) = app::run() {

@@ -1968,28 +1968,54 @@ fn uninstall_office_wheel_hook() {
 }
 
 /// A scrollbar, cell range or text range needs real press/move/release input.
-/// Hide the shield and let the physical button events go straight to the
-/// Office preview until release, instead of replaying one click.
+/// Hide the shield and hand a left press to the Office child under the cursor.
+/// Posting the press directly avoids depending on synthetic system input
+/// (SendInput can be rejected or swallowed by security/hook software), and the
+/// matching physical release still reaches the Office window because the
+/// shield is hidden; Excel captures the mouse for drag selection on its own.
 fn begin_office_drag_passthrough(shield: HWND) {
     unsafe {
         if GetCapture() == shield {
             let _ = ReleaseCapture();
         }
+        let mut cursor = POINT::default();
+        let target = if GetCursorPos(&mut cursor).is_ok() {
+            office_target_at(cursor)
+        } else {
+            HWND::default()
+        };
         let _ = ShowWindow(shield, SW_HIDE);
-        let inputs = [INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
-                    mouseData: 0,
-                    dwFlags: MOUSEEVENTF_LEFTDOWN,
-                    time: 0,
-                    dwExtraInfo: 0,
+
+        let mut delivered = false;
+        if !target.0.is_null() {
+            let mut client = cursor;
+            if ScreenToClient(target, &mut client).as_bool() {
+                let lparam = LPARAM(
+                    (((client.y as u32) & 0xFFFF) << 16 | ((client.x as u32) & 0xFFFF)) as isize,
+                );
+                delivered =
+                    PostMessageW(Some(target), WM_LBUTTONDOWN, WPARAM(0x0001), lparam).is_ok();
+            }
+        }
+        if !delivered {
+            let inputs = [INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_LEFTDOWN,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
                 },
-            },
-        }];
-        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+            }];
+            let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+            if sent == 0 {
+                crate::log::write("Office 左键：投递按下失败，无法开始选择");
+            }
+        }
         OFFICE_LEFT_UP_TICKS.store(0, Ordering::SeqCst);
         let _ = SetTimer(Some(shield), OFFICE_SHIELD_SCROLL_TIMER_ID, 20, None);
     }
@@ -4378,6 +4404,7 @@ impl State {
             if let Some(done) = office_cleanup {
                 wait_office_unload(done);
             }
+            crate::word_pdf::shutdown();
             crate::office_host::shutdown();
             unsafe {
                 PostQuitMessage(0);
