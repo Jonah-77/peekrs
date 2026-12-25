@@ -65,8 +65,10 @@ struct GalleryState {
     hover: Option<usize>,
     copied: Option<usize>,
     dpi: u32,
+    owner: HWND,
     /// Window that was foreground before the gallery opened; explicit closes
-    /// (Space, Esc, title-bar X) give focus back to it.
+    /// (Space, Esc, title-bar X) give focus back to it, falling back to the
+    /// preview owner if that window is gone.
     restore: HWND,
     restore_on_destroy: bool,
     /// Grab offset inside the scrollbar thumb while dragging it.
@@ -95,6 +97,10 @@ pub fn open(owner: HWND, path: &Path) -> bool {
             let _ = DestroyWindow(hwnd);
             GALLERY.store(0, Ordering::SeqCst);
         }
+        // Capture the foreground window BEFORE creating our visible popup;
+        // afterwards GetForegroundWindow already points at (or was disturbed
+        // by) the gallery itself and restoring would fail.
+        let restore_window = GetForegroundWindow();
 
         let instance = match GetModuleHandleW(None) {
             Ok(module) => HINSTANCE(module.0),
@@ -174,7 +180,6 @@ pub fn open(owner: HWND, path: &Path) -> bool {
             Err(_) => return false,
         };
 
-        let restore_window = GetForegroundWindow();
         let restore = if restore_window.0.is_null() {
             owner
         } else {
@@ -186,6 +191,7 @@ pub fn open(owner: HWND, path: &Path) -> bool {
             hover: None,
             copied: None,
             dpi,
+            owner,
             restore,
             restore_on_destroy: false,
             drag_scroll: None,
@@ -781,10 +787,19 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             GALLERY.store(0, Ordering::SeqCst);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let restore = state.restore;
+            let owner = state.owner;
             let should_restore = state.restore_on_destroy;
             drop(Box::from_raw(raw));
             if should_restore {
-                focus_window(restore);
+                let target = if !restore.0.is_null()
+                    && IsWindow(Some(restore)).as_bool()
+                    && IsWindowVisible(restore).as_bool()
+                {
+                    restore
+                } else {
+                    owner
+                };
+                focus_window(target);
             }
             LRESULT(0)
         }
