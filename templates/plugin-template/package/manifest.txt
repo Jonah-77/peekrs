@@ -1,0 +1,15 @@
+id=example
+name=示例插件
+version=0.1.0
+author=你的名字
+license=MIT
+entry=peekrs_plugin_example.dll
+extensions=.example
+description=读取 .example 文本文件并显示行数、字节数和开头内容。复制这个模板改成你自己的格式即可。
+
+# manifest.txt 说明：
+# - 必须是 UTF-8 文本，每行 key=value，# 开头为注释。
+# - id 只能用小写字母、数字、-、_，决定安装目录 %LOCALAPPDATA%\peekrs\plugins\<id>。
+# - entry 是插件包里的 DLL 文件名，不能带路径。
+# - extensions 用逗号、分号或空格分隔，不区分大小写，最后都会补上点号。
+# - name / version / author / description / license 会显示在空格打开的安装确认卡片里。

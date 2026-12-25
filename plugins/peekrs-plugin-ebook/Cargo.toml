@@ -1,0 +1,19 @@
+[package]
+name = "peekrs-plugin-ebook"
+description = "peekrs plugin: EPUB / FB2 / MOBI / AZW3 reading and CBZ / CBR comic sheets"
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "peekrs_plugin_ebook"
+crate-type = ["cdylib"]
+
+[dependencies]
+peekrs-abi.workspace = true
+zip.workspace = true
+unrar-ng.workspace = true
+image.workspace = true

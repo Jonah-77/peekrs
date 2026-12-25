@@ -1,0 +1,121 @@
+# peekrs
+
+在 Windows 资源管理器里选中文件，按空格看一眼，再按空格或 Esc 关闭。
+
+peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 窗口，后台线程负责解码和渲染，慢操作不阻塞键盘；预览类型通过一套带版本号的 C ABI 插件扩展。它是独立实现，不是 QuickLook 的移植或分支。
+
+## 功能概览
+
+- **空格预览**：资源管理器（含桌面）选中文件后按空格打开，按空格 / Esc 关闭；也支持 Total Commander、Directory Opus、7-Zip、XYplorer、Q-Dir、Files、OneCommander 等第三方文件管理器。
+- **多选与切换**：单选时焦点留在资源管理器，方向键移动选择并自动跟随；多选时预览窗获得焦点，用 `←` / `→` 在选中项间切换。
+- **预览窗口**：标题卡提供「打开 / 日夜切换 / 置顶 / 固定（最小化）」按钮；支持拖动、双击标题栏最大化 / 还原、右键标题栏复制路径或定位文件。设置里可选窗口大小：自适应、贴边模式、最大化；贴边模式下无法预览的提示窗口仍保持自适应大小。
+- **文件夹**：固定的 960×640 大缩略图网格，文件夹在前、自然排序；异步加载系统缩略图并适配亮暗主题；底部统计文件夹数、文件数和总大小；支持滚轮、滚动条、返回按钮、鼠标侧键和 Backspace 前进 / 后退。
+- **快捷方式**：预览 `.lnk` 快捷方式时自动解析并直接预览它指向的文件或文件夹。
+- **压缩包**：`zip / cbz / rar / cbr / 7z / tar / tar.gz / tgz / tar.bz2` 逐级浏览，按需解压单个条目并交给对应渲染器预览。
+- **Office**：`doc(x)(m) / xls(x)(m) / ppt(x)(m)` 调用本机已安装并设为默认打开程序的 Microsoft Office 或 WPS 预览处理器，不修改源文件；支持左键选中文本 / 单元格 / 图片并复制、右键菜单复制、右键拖动滚动、滚轮滚动、滚动条操作；可后台预热（关 / 上次使用 / 全部）。
+- **PDF / AI**：通过 `pdfium.dll` 渲染，连续多页滚动、按需渲染与滚动条、`Ctrl` + 滚轮缩放、右键拖动平移、右键菜单复制文本 / 全选 / 复制当前页为图片；支持文本选择复制、跨页 `Ctrl+F` 查找、点击内嵌图片按原始分辨率复制；左键按住拖出即时选框（松手选框消失但选中内容保留高亮），从左往右只选中完全框住的内容，从右往左变为橙色交叉选框、碰到即选中，可混合选中文字与内嵌图片并复制。
+- **图片与设计稿**：PNG / JPEG / GIF / BMP / WebP / TIFF / ICO、PSD 合成图、EMF / WMF 图元文件、PDF 兼容的 AI，以及通过系统 WIC 解码的 HEIC / AVIF / JPEG XL 和常见相机 RAW；支持滚轮缩放、左键框选区域、右键拖动平移、右键菜单复制图片 / 选区，以及透明背景棋盘格。
+- **文本与文档**：纯文本、代码（语法高亮，含 JSONL / NDJSON）、Markdown、RTF（显示正文）、`.eml` / `.msg` 邮件、SRT / VTT / ASS / SSA 字幕（整理为时间轴）；支持左键选中复制、右键菜单复制 / 全选和文内 `Ctrl+F` 查找。
+- **表格与媒体**：CSV / TSV / PSV 表格视图；HTML / SVG、音频、视频通过 WebView2 插件渲染和播放。
+- **插件体系**：主程序只保留高频低依赖能力，其余格式按需装官方插件：`fonts`（TTF / OTF / TTC / OTC / WOFF / WOFF2 字体样张）、`ebook`（EPUB / FB2 / MOBI / AZW3 正文、CBZ / CBR 漫画缩略图总览）、`torrent`（种子摘要）、`web`（网页 / 表格 / SVG / 音视频）。插件包后缀 `.peekrs`，资源管理器选中后按空格查看信息并确认安装；附带模板与《插件开发指南》。
+- **设置与系统集成**：托盘设置页可调预览键、方向键跟随、失焦保持打开、图片缩放上限、预览窗口大小、外观模式、开机自启、Office 预热；支持高 DPI、深浅色主题、启动提示、单实例和检查更新（只提示 / 下载到桌面，不自动安装）。
+
+## 官方插件
+
+插件包统一使用 `.peekrs` 后缀，下载后在资源管理器选中按空格，确认卡片信息并按 Enter 或点击「安装插件」即可。首次安装会立即加载生效，更新前请先退出 peekrs。
+
+| 插件 | 支持格式 | 功能 | 源码 | 下载 |
+| --- | --- | --- | --- | --- |
+| 字体预览 `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持单字体、字体合集与网页字体 | [plugins/peekrs-plugin-fonts](plugins/peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/fonts-1.0.0.peekrs) |
+| 电子书与漫画 `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览 | [plugins/peekrs-plugin-ebook](plugins/peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/ebook-1.0.0.peekrs) |
+| 种子摘要 `torrent` | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [plugins/peekrs-plugin-torrent](plugins/peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/torrent-1.0.0.peekrs) |
+| 网页与媒体 `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [plugins/peekrs-plugin-web](plugins/peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/web-1.0.0.peekrs) |
+
+便携版和安装包已内置 `web` 与 `torrent`，`fonts`、`ebook` 的插件包随发布包放在 `plugin-packages\` 目录中，也可以从上方下载链接单独获取。所有官方插件源码都在 [`plugins/`](plugins) 下，说明见 [plugins/README.md](plugins/README.md)；制作第三方插件请从 [templates/plugin-template](templates/plugin-template) 开始。
+
+## 下载与构建
+
+发布版只会在维护者明确发版时创建，见「版本与发布约定」。目前从源码构建：
+
+```powershell
+cargo build --release --workspace
+cargo test --workspace
+```
+
+产物为 `target\release\peekrs.exe`（若设置了 `CARGO_TARGET_DIR`，去对应目录查找）。直接运行 `peekrs.exe` 会常驻等待空格；也可以用 `peekrs.exe <文件> [更多文件…]` 立即预览指定文件，方便调试。
+
+PDF 预览需要 `pdfium.dll` 与 `peekrs.exe` 放在同一目录，或放到 `%LOCALAPPDATA%\peekrs\pdfium.dll`。Office 预览依赖本机安装的 Microsoft Office 或 WPS；网页 / 表格 / 音视频依赖 Microsoft Edge WebView2 运行时。
+
+配置与缓存位于 `%LOCALAPPDATA%\peekrs`，日志位于 `%TEMP%\peekrs.log`。
+
+## 打包
+
+```powershell
+# 需要 Inno Setup 6 的 ISCC.exe（加入 PATH、装在默认目录，或用 -InnoSetupDir 指定）
+pwsh .\scripts\package.ps1
+# 构建机没有 pdfium.dll 时自动下载
+pwsh .\scripts\package.ps1 -DownloadPdfium
+```
+
+输出到 `dist\`：`peekrs-<版本>-win64-portable.zip`（便携版）与 `peekrs-<版本>-win64-setup.exe`（安装包）。版本号取自根目录 `Cargo.toml`。
+
+## 仓库结构
+
+```
+crates/peekrs-abi              插件 ABI：PreviewRequest / PreviewResult / PluginVTable
+crates/peekrs                  主程序：热键、单实例、预览窗、内置渲染、插件加载、.peekrs 安装包
+plugins/peekrs-plugin-fonts    官方字体插件（TTF/OTF/TTC/OTC/WOFF/WOFF2）
+plugins/peekrs-plugin-ebook    官方电子书与漫画插件（EPUB/FB2/MOBI/AZW3/CBZ/CBR）
+plugins/peekrs-plugin-torrent  官方种子文件摘要插件
+plugins/peekrs-plugin-web      官方 WebView2 插件（网页 / 表格 / SVG / 音频 / 视频）
+templates/plugin-template      第三方插件起步模板（含 manifest.txt 与最小 lib.rs）
+installer/peekrs.iss            Inno Setup 安装包脚本
+scripts/package.ps1             本地打包脚本（便携版 zip + 安装包 exe）
+scripts/pack-plugin.ps1         把任意插件目录打成 .peekrs 插件包
+licenses/pdfium-LICENSE.txt     pdfium 运行库许可
+docs/plugin-development.md      插件开发指南（面向插件作者，含打包与安装）
+docs/plugin-abi.md              插件 ABI 规范
+docs/project-handoff.md         项目交接档案（供后续维护者接手使用）
+plugins/README.md               官方插件列表与下载入口
+.github/workflows               CI 与标签发布流水线
+```
+
+主程序按职责拆分模块：`app`（进程与消息循环）、`hook`（键盘钩子）、`selection`（Shell 与第三方文件管理器取选中项）、`host`（插件加载分发）、`plugin_package`（`.peekrs` 读取与安装）、`render`（内置渲染分派）、`pdf`、`office` / `office_host`、`archive`、`highlight`、`markdown`、`mail`、`rtf`、`subtitle`、`metafile`、`wic`、`window`（预览窗与后台渲染）、`settings`、`paint`、`config`、`theme`、`tray`、`toast`、`update`。
+
+### 插件包与开发文档
+
+用户安装插件只需要在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，更新前需要退出 peekrs。便携压缩包和安装器的 `plugin-packages\` 目录会附带官方插件包，选中后按空格即可安装。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
+
+新接手的维护者请先读 [docs/project-handoff.md](docs/project-handoff.md)。
+
+## 版本与发布约定
+
+- 版本号只在**发版时**变更；日常修复、功能和重构直接提交到 `main`，不递增版本号、不打 tag、不创建 GitHub Release。
+- 当前版本基线为 `1.0.0`。
+- 发版由维护者明确指示后执行：更新 `Cargo.toml` 版本与 `Cargo.lock` → 按需写 `docs/release-notes/vX.Y.Z.md` → 提交 → 创建并推送 `vX.Y.Z` 标签，由 `.github/workflows/release.yml` 构建两个安装包并创建 Release。
+- 发布标签必须与 `Cargo.toml` 中的版本一致，流水线会校验。
+- 历史 `0.29.x` 开发记录已清理，不再作为版本号延续。
+
+## 已知限制
+
+- 第三方文件管理器通过剪贴板桥接读取选中项，会短暂改写并恢复剪贴板（不保留 OLE 私有格式）。
+- Office 预览依赖本机 Office / WPS 预览处理器；未安装或默认程序不支持预览时只显示说明。首次冷启动需要数秒，预热后通常 0.1–0.4 秒。
+- 压缩包不支持加密条目、`.tar.xz` 和单文件 `.gz`，每个目录最多列出 60 项。
+- 图片解码有像素与内存上限，PDF 单页有最大边长限制；超出时显示原因而不是硬解。
+- 音视频和网页依赖 WebView2 运行时，播放格式取决于 WebView2 内置解码器。
+- 字体样张和电子书 / 漫画由官方 `.peekrs` 插件提供，不安装时对应文件只显示无法预览；电子书插件不支持带 DRM 或 HUFF/CDIC 压缩的 MOBI / AZW3，暂不支持 CHM；漫画插件只显示前 8 页的缩略图总览，不提供翻页阅读。
+- 插件更新时 Windows 会锁定已加载的 DLL，需要先退出 peekrs 再覆盖安装。
+
+## 插件与许可
+
+插件是导出 `peekrs_plugin_entry_v1` 的 `cdylib`，可返回 BGRA 位图、文本或自建子窗口；完整字段和所有权规则见 [docs/plugin-abi.md](docs/plugin-abi.md)，面向插件作者的入门文档见 [docs/plugin-development.md](docs/plugin-development.md)，示例见 `plugins/` 下的官方插件和 `templates/plugin-template`。
+
+项目使用 MIT 许可，见 [LICENSE](LICENSE)。
+
+## 致谢 QuickLook
+
+peekrs 的空格预览交互受到 [QuickLook](https://github.com/QL-Win/QuickLook) 的启发，在此向 QuickLook 项目及其作者、插件开发者致敬。
+
+peekrs 与 QuickLook 项目及作者没有隶属、合作或背书关系，也没有使用、移植或翻译 QuickLook 的源代码。peekrs 的程序、预览窗口、渲染器、`.peekrs` 插件体系与插件包格式均为独立实现，采用 MIT 许可；QuickLook 的名称与仓库链接仅用于说明设计灵感来源，两者的插件格式互不兼容。
+
+插件可以自选许可，但 GPL 系插件请通过进程外方式接入，避免动态加载带来的许可义务扩散。

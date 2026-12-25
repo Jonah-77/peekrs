@@ -1,0 +1,8 @@
+id=fonts
+name=字体预览
+version=1.0.0
+author=Jonah-77
+license=MIT
+entry=peekrs_plugin_fonts.dll
+extensions=.ttf,.otf,.ttc,.otc,.woff,.woff2
+description=用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2。

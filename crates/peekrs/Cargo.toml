@@ -1,0 +1,34 @@
+[package]
+name = "peekrs"
+description = "A small, fast, plugin-driven file previewer for Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "peekrs"
+path = "src/main.rs"
+
+[dependencies]
+peekrs-abi.workspace = true
+libloading.workspace = true
+image.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+sevenz-rust2.workspace = true
+unrar-ng.workspace = true
+psd.workspace = true
+windows.workspace = true
+windows-core = "0.61"
+cfb = "0.7"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+sevenz-rust2 = { workspace = true, features = ["compress"] }

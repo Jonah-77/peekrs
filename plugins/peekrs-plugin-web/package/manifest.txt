@@ -1,0 +1,8 @@
+id=web
+name=网页与媒体
+version=1.0.0
+author=Jonah-77
+license=MIT
+entry=peekrs_plugin_web.dll
+extensions=.html,.htm,.svg,.mhtml,.mp4,.webm,.mov,.m4v,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.csv,.tsv,.psv
+description=使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音频和视频；依赖本机已安装的 WebView2 运行时。

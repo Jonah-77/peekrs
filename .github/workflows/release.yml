@@ -1,0 +1,82 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "workspace version not found in Cargo.toml" }
+          $version = $line.Matches[0].Groups[1].Value
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") {
+            throw "release tag $tag does not match Cargo.toml version $version; bump the workspace version before pushing the tag"
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Ensure Inno Setup
+        shell: pwsh
+        run: |
+          $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $found = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $found -and $pf86) { $found = Test-Path (Join-Path $pf86 'Inno Setup 6\ISCC.exe') }
+          if (-not $found) { $found = Test-Path (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe') }
+          if (-not $found) { choco install innosetup -y --no-progress }
+
+      - name: Package (portable zip + installer)
+        shell: pwsh
+        run: ./scripts/package.ps1 -DownloadPdfium
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart([char[]]@('v', 'V'))
+          $assets = @(Get-ChildItem dist\peekrs-*-win64-portable.zip, dist\peekrs-*-win64-setup.exe, dist\plugins\*.peekrs | ForEach-Object FullName)
+          if ($assets.Count -ne 6) { throw "expected 6 release assets, got $($assets.Count)" }
+
+          $notes = Join-Path $PWD "docs\release-notes\$tag.md"
+          $null = & gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            if (Test-Path -LiteralPath $notes) {
+              & gh release edit $tag --title "peekrs $version" --notes-file $notes
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+            }
+          } else {
+            if (Test-Path -LiteralPath $notes) {
+              & gh release create $tag @assets --title "peekrs $version" --notes-file $notes --verify-tag
+            } else {
+              & gh release create $tag @assets --title "peekrs $version" --generate-notes --verify-tag
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }

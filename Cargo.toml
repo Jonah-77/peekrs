@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/peekrs-abi",
+    "crates/peekrs",
+    "plugins/peekrs-plugin-torrent",
+    "plugins/peekrs-plugin-web",
+    "plugins/peekrs-plugin-fonts",
+    "plugins/peekrs-plugin-ebook",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+authors = ["Jonah-77"]
+license = "MIT"
+repository = "https://github.com/Jonah-77/peekrs"
+
+[workspace.dependencies]
+peekrs-abi = { path = "crates/peekrs-abi" }
+libloading = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["bzip2", "deflate", "ppmd", "util"] }
+unrar-ng = { version = "0.7", default-features = false }
+psd = "0.3"
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+      "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_Networking_WinHttp",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
