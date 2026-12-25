@@ -1,0 +1,19 @@
+[package]
+name = "peekrs-plugin-fonts"
+description = "peekrs plugin: font specimens (TTF/OTF/TTC/OTC/WOFF/WOFF2)"
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "peekrs_plugin_fonts"
+crate-type = ["cdylib"]
+
+[dependencies]
+peekrs-abi.workspace = true
+windows.workspace = true
+flate2.workspace = true
+woff2 = { package = "woff2-patched", version = "0.4.0" }

@@ -1,0 +1,17 @@
+[package]
+name = "peekrs-plugin-example"
+description = "我的第一个 peekrs 预览插件"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "peekrs_plugin_example"
+crate-type = ["cdylib"]
+
+[dependencies]
+# 模板放在仓库的 templates/plugin-template 下；如果你把整个文件夹复制到别处，
+# 把这里的路径改成 peekrs-abi 源码所在的位置（或发布到 crates.io 后的版本号）。
+peekrs-abi = { path = "../../crates/peekrs-abi" }
+
+# 让模板成为独立的小工程，复制到任何位置都能单独 cargo build。
+[workspace]

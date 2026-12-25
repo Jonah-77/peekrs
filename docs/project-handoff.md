@@ -1,0 +1,194 @@
+# peekrs 项目交接档案
+
+这份档案写给后续接手这个仓库的维护者。先读本文件，再打开仓库查看最新源码即可继续；有冲突时以 `main` 分支最新提交为准。
+
+- 仓库：<https://github.com/Jonah-77/peekrs>
+- 当前版本：1.0.0
+- 档案更新：2026-12-25
+
+## 1. 项目是什么
+
+peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件按空格弹出预览，再按空格或 Esc 关闭。项目使用 Rust 编写，直接调用 Win32 API，后台线程负责解码与渲染，慢操作不阻塞键盘；不同格式通过带版本号的 C ABI 插件扩展。
+
+它是独立实现，不是 QuickLook 的移植或分支；插件包使用自己的 `.peekrs` 后缀，不兼容 QuickLook 的 `.qlplugin`。
+
+空格预览的产品思路受到 [QuickLook](https://github.com/QL-Win/QuickLook) 的启发。peekrs 与 QuickLook 项目及作者没有隶属、合作或背书关系，也没有使用、移植或翻译其源代码；QuickLook 的名称与链接仅用于致谢和说明灵感来源。
+
+## 2. 当前能力
+
+### 主程序内置
+
+- 文件夹大缩略图网格、`.lnk` 快捷方式解析；
+- 纯文本、代码高亮（含 JSON / JSONL / JSONC）、Markdown、RTF；
+- 邮件 `.eml` / `.msg`；
+- 字幕 `.srt` / `.vtt` / `.ass` / `.ssa`；
+- PDF 与 PDF 兼容的 AI（`pdfium.dll`）；
+- Office `doc / docx / docm / xls / xlsx / xlsm / ppt / pptx / pptm`（依赖本机 Office 或 WPS 预览处理器）；
+- 图片 PNG / JPEG / GIF / BMP / WebP / TIFF / ICO、PSD、EMF / WMF，以及系统 WIC 支持的 HEIC / AVIF / JPEG XL 与常见相机 RAW；
+- 压缩包 zip / cbz / rar / cbr / 7z / tar / tar.gz / tgz / tar.bz2 / tbz2；
+- `.peekrs` 插件包信息卡片与安装。
+
+### 官方 `.peekrs` 插件
+
+| 插件 | 支持格式 | 说明 |
+| --- | --- | --- |
+| `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张；WOFF 由插件解包，WOFF2 使用 `woff2-patched`；网页字体内存解码后写临时 SFNT 文件交给 GDI，绘制结束删除 |
+| `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书提取书名、目录与正文；漫画取前 8 页生成缩略图总览；MOBI / AZW3 只支持未压缩与 PalmDOC LZ77，遇到 DRM 或 HUFF/CDIC 会提示不支持，暂不支持 CHM |
+| `torrent` | `.torrent` | 解析种子并生成文字摘要 |
+| `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热 |
+
+插件包会随 Release 附件上传，同时放在便携包和安装包的 `plugin-packages\` 目录。插件列表与下载入口见根目录 [README](../README.md) 和 [plugins/README.md](../plugins/README.md)。
+
+### 规划中
+
+- `odf` 插件：`.odt .ods .odp`；
+- `postscript` 插件：`.ps .eps`（需要 Ghostscript 或进程外方案）；
+- `cad` 插件：`.dxf .dwg .plt .cgm` 等（重依赖，适合独立进程）；
+- 电子书插件后续可补 CHM、HUFF/CDIC、XPS / DjVu；
+- 暂不计划：3D 模型、PE / ELF / 安装包 / ISO、DuckDB / Parquet / DICOM / HDF5 / Shapefile / HWP 等。
+
+## 3. 仓库结构
+
+```text
+crates/peekrs-abi/           插件 C ABI v1：PreviewRequest / PreviewResult / PluginVTable
+crates/peekrs/               主程序
+  src/
+    app.rs                   进程、单实例、消息循环、命令行 --probe
+    hook.rs                  低级键盘钩子（空格开关、Esc、Enter、方向键、Ctrl+F）
+    selection.rs             Explorer 与第三方文件管理器取选中项
+    window.rs                预览窗状态机、输入、绘制、渲染调度、历史、右键菜单
+    render.rs                内置渲染分派（插件优先，然后 builtin）
+    host.rs                  插件发现、加载、分发、运行中追加加载
+    plugin_package.rs        .peekrs 读取、校验与安装
+    pdf.rs                   pdfium 动态加载、页面渲染、文本与图片对象
+    office.rs / office_host.rs  系统 Office 预览宿主、内嵌图片提取
+    archive.rs               压缩包列表与按需解压缓存
+    gallery.rs               xlsx 内嵌图片提取与查看
+    rtf.rs / subtitle.rs / metafile.rs / highlight.rs / markdown.rs / mail.rs / wic.rs
+    paint.rs / theme.rs / settings.rs / tray.rs / toast.rs / update.rs / config.rs
+    exif.rs / clipboard.rs / shell.rs / sort.rs / log.rs
+plugins/
+  peekrs-plugin-fonts/       官方字体插件
+  peekrs-plugin-ebook/       官方电子书与漫画插件
+  peekrs-plugin-torrent/     官方种子摘要插件
+  peekrs-plugin-web/         官方 WebView2 插件
+templates/plugin-template/   第三方插件模板（独立 Cargo 工程）
+scripts/package.ps1          便携 zip 与安装包
+scripts/pack-plugin.ps1      把插件目录打成 .peekrs
+installer/peekrs.iss         Inno Setup 脚本
+docs/plugin-development.md   插件开发指南
+docs/plugin-abi.md           插件 ABI 字段说明
+docs/project-handoff.md      本文件
+.github/workflows/           CI 与标签发布
+```
+
+## 4. 构建、测试与发布
+
+环境变量按本机实际工具链设置，示例：
+
+```powershell
+$env:CARGO_HOME = '<cargo-home>'
+$env:RUSTUP_HOME = '<rustup-home>'
+$env:CARGO_TARGET_DIR = '<target-dir>'
+$cargo = '<cargo-home>\bin\cargo.exe'
+
+& $cargo fmt --all
+& $cargo clippy --workspace --all-targets -- -D warnings
+& $cargo test --workspace
+& $cargo build --release --workspace
+```
+
+插件打包：
+
+```powershell
+pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-fonts
+pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-ebook
+pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-torrent
+pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
+```
+
+输出位于 `dist\plugins\<id>-<version>.peekrs`。完整发布包用 `pwsh .\scripts\package.ps1`（未构建时去掉 `-SkipBuild`，缺少 pdfium 时加 `-DownloadPdfium`，需要 Inno Setup 6 的 `ISCC.exe`）。便携版输出 `dist\peekrs-<version>-win64-portable.zip`，安装包输出 `dist\peekrs-<version>-win64-setup.exe`。
+
+发版流程：
+
+1. 更新根目录 `Cargo.toml` 的 `[workspace.package].version` 与需要的插件版本，同步 `Cargo.lock`；
+2. 写 `docs/release-notes/vX.Y.Z.md`；
+3. 提交并推送 `main`，CI 通过；
+4. 创建并推送 `vX.Y.Z` 标签，`.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致，构建便携包、安装包与插件包，并创建 GitHub Release；
+5. 发布后核对 Release 资产是否齐全。
+
+日常修复和功能直接提交到 `main`，不在日常提交中改版本号或打标签。
+
+运行时文件：
+
+- 用户插件：`%LOCALAPPDATA%\peekrs\plugins\<id>\`
+- 配置与缓存：`%LOCALAPPDATA%\peekrs\`
+- 日志：`%TEMP%\peekrs.log`
+- 便携目录示例：`<便携目录>\peekrs.exe`、`plugins\`、`pdfium.dll`、`plugin-packages\`
+
+部署便携版前先确认没有正在进行的预览操作，结束 `peekrs.exe` 后覆盖文件并重启，检查日志中的“已加载 N 个插件”。
+
+## 5. 运行时架构
+
+### 启动与驻留
+
+`main.rs` 调用 `app.rs`，完成单实例校验、托盘、键盘钩子，然后 `Host::load()` 加载插件并进入消息循环常驻。
+
+`Host::load()` 先扫描 `<exe目录>\plugins\`（顶层 `.dll` 或一级子目录里的 `.dll`），再扫描 `%LOCALAPPDATA%\peekrs\plugins\`，跳过 `.` 开头的临时目录，按 canonical path 去重。加载时查找 `peekrs_plugin_entry_v1`，校验 ABI，按需调用 `create` 与 `prewarm`。已映射的插件 DLL 在进程存活期间不卸载；`.peekrs` 安装通过 `Host::load_installed` 追加加载。
+
+### 一次空格预览
+
+1. `hook.rs` 捕获空格，根据 `window::is_visible()` 决定打开或关闭，取 Explorer 选中项交给预览窗；
+2. `State::begin(path)` 保存当前文件夹缩略图缓存、解析 `.lnk`、递增请求编号、清理旧内容，再在后台线程调用 `render_file()`；
+3. `render_file()` 先交给 `Host::render`，插件返回 `rc::OK` 即采用；`rc::DECLINED` 或 `rc::FAILED` 继续尝试下一个插件，最后由 `render::builtin` 兜底；
+4. 结果通过 `PostMessage(MSG_RENDERED)` 回到 UI 线程，编号过期的结果直接丢弃；
+5. `Rendered` 变体包括 `Image`、`Text`、`Folder`、`Archive`、`Pdf`、`Hwnd`、`OfficeHost`、`PluginPackage`、`Message`。
+
+内置渲染顺序：`folder` → `.peekrs` → `pdf` → `office` → `mail` → `rtf` → `subtitle` → `archive` → `metafile` → `psd` → `try_image` → `wic` → `try_text`。
+
+### 交互规则
+
+- 空格打开 / 关闭，Esc 关闭，Enter 打开文件（在 `.peekrs` 卡片上是安装插件），F11 全屏；
+- 多选时用 `←` / `→` 在选中项之间切换；单选时由 Explorer 处理方向键，预览跟随选区；
+- 预览窗提供标题卡按钮：打开、返回、日夜切换、置顶、固定（最小化）；
+- 文件夹预览只支持单击进入、悬停高亮、滚轮滚动、返回 / 前进（Backspace、标题栏返回、鼠标侧键）、底部统计；刻意不提供重命名、拖放、复制剪切粘贴、多选、删除、新建、刷新、`Ctrl+A`、`Enter`，不要擅自加回；
+- 返回文件夹时使用最近 6 个文件夹的缩略图缓存，避免缩略图闪烁；
+- PDF 支持连续多页滚动、文本与内嵌图片混合选择（左往右全包含，右往左橙色交叉）、`Ctrl+F` 跨页查找与复制；
+- Office 通过本机预览处理器显示，支持复制文本 / 单元格 / 图片、右键菜单、内嵌图片提取，以及关闭查看窗后焦点回到后面的窗口；
+- 图片支持滚轮缩放、左键选区、右键拖动平移、透明棋盘格。
+
+## 6. `.peekrs` 插件体系
+
+- 格式：平铺 ZIP，最多 24 个文件，单文件解压 ≤128 MB，总计 ≤192 MB；不允许目录、路径分隔符、`..`、`.` 开头文件名或控制字符；
+- `manifest.txt`（UTF-8，`key=value`，`#` 注释）：`id`、`name`、`version`、`author`、`license`、`entry`、`extensions`、`description`；`id` 只允许小写字母、数字、`-`、`_`，最长 40；
+- 安装位置：`%LOCALAPPDATA%\peekrs\plugins\<id>\`。先解压到临时目录再整体移动；目标目录已有插件且 DLL 被占用时提示先退出 peekrs；
+- 安装成功会弹出提示框并立即调用 `Host::load_installed` 加载；已安装同一 `id` 时卡片显示「已安装」；
+- ABI 细节见 `docs/plugin-abi.md` 和 `docs/plugin-development.md`；
+- 插件选择 `<exe目录>\plugins\` 优先于 `%LOCALAPPDATA%\peekrs\plugins\`，排在前面的插件先匹配扩展名。
+
+### 官方插件目录
+
+详见 [plugins/README.md](../plugins/README.md)。
+
+## 7. 维护注意事项
+
+1. 离开文件夹内容时，`begin()` 中先把 `Content::Folder` 换成 `Content::Message(String::new())` 并清空网格状态，否则新内容到来前会露出旧网格；
+2. `folder_thumb_cache` 依赖 `begin()` 开头调用 `save_folder_thumbs()`，调整顺序时保留这个前提；
+3. 鼠标侧键返回由窗口消息统一处理，不要只修标题栏或只修内容区；
+4. Office 预览宿主在独立 STA 线程，修改右键菜单或内嵌图片提取后要实际验证 Excel 右键、复制与图片提取；
+5. 插件 DLL 在进程存活期间无法真正卸载，更新插件需要退出 peekrs；
+6. `try_text` 是最后兜底，新增格式的内置解析要放在它前面，避免二进制文件被当文本；
+7. 字体插件依赖 `woff2-patched 0.4.0`（Cargo 中别名为 `woff2`），`woff2 0.3.0` 与当前依赖不兼容；
+8. 公开仓库只使用账号名 `Jonah-77` 与 GitHub noreply 邮箱；提交前检查所有改动文件，不要带入本机绝对路径、个人姓名、公司或客户名称、token 等敏感内容；
+9. 脚本和文档也要检查语气与排版，保持维护者笔记的口吻，不要出现模板化的空洞总结、无意义的对称排比或机器生成声明；
+10. 改动完成后按“fmt → clippy → test → release build → 便携版实际启动并查看日志”的顺序自检。
+
+## 8. 接手检查清单
+
+1. 打开仓库，查看 `git log --oneline -10` 和 `README.md`；
+2. 读本文件、`docs/plugin-development.md`，需要改 ABI 时再读 `docs/plugin-abi.md` 与 `crates/peekrs-abi/src/lib.rs`；
+3. 运行 fmt、clippy、test 确认基线通过；查看 GitHub Actions 最近一次运行是否成功；
+4. 需要新增格式时，按“零成本进内置 / 低成本并入已有插件 / 重依赖做独立插件”判断；
+5. 需要新增插件时，复制 `templates/plugin-template`，修改包名、入口 DLL、清单，打包后安装并实际预览验证；
+6. 发布前确认版本号、`docs/release-notes/vX.Y.Z.md`、插件版本和清单一致，标签 `vX.Y.Z` 与根目录版本一致；
+7. 提交前检查是否有不该公开的路径、姓名、内部称呼或临时文件。

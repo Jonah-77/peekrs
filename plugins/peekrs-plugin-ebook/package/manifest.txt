@@ -1,0 +1,8 @@
+id=ebook
+name=电子书与漫画
+version=1.0.0
+author=Jonah-77
+license=MIT
+entry=peekrs_plugin_ebook.dll
+extensions=.epub,.mobi,.azw3,.fb2,.cbz,.cbr
+description=电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页的缩略图总览。纯文字 EPUB / FB2 / 无 DRM 的 PalmDOC MOBI 可直接阅读。

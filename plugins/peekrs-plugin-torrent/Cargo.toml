@@ -1,0 +1,16 @@
+[package]
+name = "peekrs-plugin-torrent"
+description = "peekrs plugin: torrent summary card"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "peekrs_plugin_torrent"
+crate-type = ["cdylib"]
+
+[dependencies]
+peekrs-abi.workspace = true

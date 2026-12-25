@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build
+        run: cargo build --release --workspace
+
+      - name: Ensure Inno Setup
+        shell: pwsh
+        run: |
+          $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $found = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $found -and $pf86) { $found = Test-Path (Join-Path $pf86 'Inno Setup 6\ISCC.exe') }
+          if (-not $found) { $found = Test-Path (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe') }
+          if (-not $found) { choco install innosetup -y --no-progress }
+
+      - name: Package (portable zip + installer)
+        shell: pwsh
+        run: ./scripts/package.ps1 -SkipBuild -DownloadPdfium
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: peekrs-windows-x64
+          path: |
+            dist/peekrs-*-win64-portable.zip
+            dist/peekrs-*-win64-setup.exe
+          if-no-files-found: error

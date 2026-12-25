@@ -1,0 +1,13 @@
+[package]
+name = "peekrs-abi"
+description = "Stable C ABI shared by the peekrs host and its plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "peekrs_abi"
+crate-type = ["rlib"]
