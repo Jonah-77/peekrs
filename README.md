@@ -22,16 +22,29 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 
 ## 官方插件
 
+主程序 Release 只包含便携版和安装包；插件包在单独的 [插件 Release](https://github.com/Jonah-77/peekrs/releases/tag/plugins-v1.0.0)（`plugins-v*` 标签）发布。插件按依赖、体积和常用程度分为两类。
+
 插件包统一使用 `.peekrs` 后缀，下载后在资源管理器选中按空格，确认卡片信息并按 Enter 或点击「安装插件」即可。首次安装会立即加载生效，更新前请先退出 peekrs。
+
+### 默认内置插件
+
+以下插件随主程序安装包和便携版一起提供，安装主程序后即可使用，不需要单独安装插件包。插件 Release 中的同名 `.peekrs` 用于离线重装或手动更新。
 
 | 插件 | 支持格式 | 功能 | 源码 | 下载 |
 | --- | --- | --- | --- | --- |
-| 字体预览 `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持单字体、字体合集与网页字体 | [plugins/peekrs-plugin-fonts](plugins/peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/fonts-1.0.0.peekrs) |
-| 电子书与漫画 `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览 | [plugins/peekrs-plugin-ebook](plugins/peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/ebook-1.0.0.peekrs) |
-| 种子摘要 `torrent` | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [plugins/peekrs-plugin-torrent](plugins/peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/torrent-1.0.0.peekrs) |
-| 网页与媒体 `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [plugins/peekrs-plugin-web](plugins/peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/web-1.0.0.peekrs) |
+| 种子摘要 `torrent` | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [plugins/peekrs-plugin-torrent](plugins/peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/torrent-1.0.0.peekrs) |
+| 网页与媒体 `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [plugins/peekrs-plugin-web](plugins/peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/web-1.0.0.peekrs) |
 
-便携版和安装包已内置 `web` 与 `torrent`，`fonts`、`ebook` 的插件包随发布包放在 `plugin-packages\` 目录中，也可以从上方下载链接单独获取。所有官方插件源码都在 [`plugins/`](plugins) 下，说明见 [plugins/README.md](plugins/README.md)；制作第三方插件请从 [templates/plugin-template](templates/plugin-template) 开始。
+### 可自选插件
+
+以下格式依赖较重或使用频率相对较低，不随主程序附带，需要时按需下载安装。以后新增插件也按同样标准判断：零成本或顺带支持的能力直接进主程序或并入已有插件，需要额外依赖且不常用的做成可自选插件。
+
+| 插件 | 支持格式 | 功能 | 源码 | 下载 |
+| --- | --- | --- | --- | --- |
+| 字体预览 `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持单字体、字体合集与网页字体 | [plugins/peekrs-plugin-fonts](plugins/peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/fonts-1.0.0.peekrs) |
+| 电子书与漫画 `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览 | [plugins/peekrs-plugin-ebook](plugins/peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/ebook-1.0.0.peekrs) |
+
+所有官方插件源码都在 [`plugins/`](plugins) 下，说明见 [plugins/README.md](plugins/README.md)；制作第三方插件请从 [templates/plugin-template](templates/plugin-template) 开始。
 
 ## 下载与构建
 
@@ -77,14 +90,16 @@ docs/plugin-development.md      插件开发指南（面向插件作者，含打
 docs/plugin-abi.md              插件 ABI 规范
 docs/project-handoff.md         项目交接档案（供后续维护者接手使用）
 plugins/README.md               官方插件列表与下载入口
-.github/workflows               CI 与标签发布流水线
+.github/workflows/ci.yml        提交检查（格式、clippy、测试与打包校验）
+.github/workflows/release.yml   主程序发布（v* 标签：便携版 + 安装包）
+.github/workflows/plugins.yml   插件发布（plugins-v* 标签：四个官方 .peekrs 插件包）
 ```
 
 主程序按职责拆分模块：`app`（进程与消息循环）、`hook`（键盘钩子）、`selection`（Shell 与第三方文件管理器取选中项）、`host`（插件加载分发）、`plugin_package`（`.peekrs` 读取与安装）、`render`（内置渲染分派）、`pdf`、`office` / `office_host`、`archive`、`highlight`、`markdown`、`mail`、`rtf`、`subtitle`、`metafile`、`wic`、`window`（预览窗与后台渲染）、`settings`、`paint`、`config`、`theme`、`tray`、`toast`、`update`。
 
 ### 插件包与开发文档
 
-用户安装插件只需要在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，更新前需要退出 peekrs。便携压缩包和安装器的 `plugin-packages\` 目录会附带官方插件包，选中后按空格即可安装。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
+用户安装插件只需要在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，更新前需要退出 peekrs。官方插件包通过单独的插件 Release 发布，下载入口见上表与 [plugins/README.md](plugins/README.md)。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
 
 新接手的维护者请先读 [docs/project-handoff.md](docs/project-handoff.md)。
 
@@ -92,8 +107,9 @@ plugins/README.md               官方插件列表与下载入口
 
 - 版本号只在**发版时**变更；日常修复、功能和重构直接提交到 `main`，不递增版本号、不打 tag、不创建 GitHub Release。
 - 当前版本基线为 `1.0.0`。
-- 发版由维护者明确指示后执行：更新 `Cargo.toml` 版本与 `Cargo.lock` → 按需写 `docs/release-notes/vX.Y.Z.md` → 提交 → 创建并推送 `vX.Y.Z` 标签，由 `.github/workflows/release.yml` 构建两个安装包并创建 Release。
-- 发布标签必须与 `Cargo.toml` 中的版本一致，流水线会校验。
+- 主程序发版：更新 `Cargo.toml` 版本与 `Cargo.lock` → 按需写 `docs/release-notes/vX.Y.Z.md` → 提交 → 创建并推送 `vX.Y.Z` 标签，由 `.github/workflows/release.yml` 构建便携版和安装包并创建 Release；主程序 Release 只放这两个安装包。
+- 插件发版：按需修改插件版本号 → 更新 README 与 `plugins/README.md` 中的下载链接 → 写 `docs/release-notes/plugins-vX.Y.Z.md` → 提交 → 创建并推送 `plugins-vX.Y.Z` 标签，由 `.github/workflows/plugins.yml` 打包四个官方 `.peekrs` 并创建单独的插件 Release。
+- 发布标签必须与 `Cargo.toml` 中的主程序版本一致，流水线会校验。
 - 历史 `0.29.x` 开发记录已清理，不再作为版本号延续。
 
 ## 已知限制

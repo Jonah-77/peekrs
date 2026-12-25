@@ -1,15 +1,28 @@
 # 官方插件
 
-peekrs 的插件都是独立的 `.peekrs` 插件包。下载后不需要解压：在资源管理器里选中 `.peekrs` 文件按空格，确认信息后按 Enter 或点击「安装插件」，安装成功后程序会弹出提示并立即生效。更新插件前请先退出 peekrs。
+peekrs 的插件包使用 `.peekrs` 后缀，通过单独的插件 Release（`plugins-v*` 标签）发布，主程序的 `v*` Release 只提供便携版和安装包。
 
-插件统一安装到 `%LOCALAPPDATA%\peekrs\plugins\<id>\`。各插件的源码与打包清单都在本目录对应子目录中。
+在资源管理器选中 `.peekrs` 文件按空格，确认信息后按 Enter 或点击「安装插件」即可，安装成功后程序会弹出提示并立即生效。更新插件前请先退出 peekrs。插件安装到 `%LOCALAPPDATA%\peekrs\plugins\<id>\`。
+
+插件按依赖、体积和常用程度分为两类：零成本或顺带支持的能力直接进主程序或并入已有插件；需要额外依赖且不常用的做成可自选插件。
+
+## 默认内置插件
+
+以下插件随主程序安装包和便携版一起提供，安装主程序后即可使用，不需要单独安装。插件 Release 中的同名包用于离线重装或手动更新。
 
 | 插件 | 版本 | 支持格式 | 功能 | 源码入口 | 下载 |
 | --- | --- | --- | --- | --- | --- |
-| 字体预览 `fonts` | 1.0.0 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2 | [peekrs-plugin-fonts](peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/fonts-1.0.0.peekrs) |
-| 电子书与漫画 `ebook` | 1.0.0 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览。MOBI / AZW3 不支持 DRM 或 HUFF/CDIC 压缩，暂不支持 CHM | [peekrs-plugin-ebook](peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/ebook-1.0.0.peekrs) |
-| 种子摘要 `torrent` | 1.0.0 | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [peekrs-plugin-torrent](peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/torrent-1.0.0.peekrs) |
-| 网页与媒体 `web` | 1.0.0 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [peekrs-plugin-web](peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/v1.0.0/web-1.0.0.peekrs) |
+| 种子摘要 `torrent` | 1.0.0 | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [peekrs-plugin-torrent](peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/torrent-1.0.0.peekrs) |
+| 网页与媒体 `web` | 1.0.0 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [peekrs-plugin-web](peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/web-1.0.0.peekrs) |
+
+## 可自选插件
+
+以下格式依赖较重或使用频率相对较低，不随主程序附带，需要时按需下载安装。
+
+| 插件 | 版本 | 支持格式 | 功能 | 源码入口 | 下载 |
+| --- | --- | --- | --- | --- | --- |
+| 字体预览 `fonts` | 1.0.0 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2 | [peekrs-plugin-fonts](peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/fonts-1.0.0.peekrs) |
+| 电子书与漫画 `ebook` | 1.0.0 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览。MOBI / AZW3 不支持 DRM 或 HUFF/CDIC 压缩，暂不支持 CHM | [peekrs-plugin-ebook](peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/ebook-1.0.0.peekrs) |
 
 ## 内置能力
 
