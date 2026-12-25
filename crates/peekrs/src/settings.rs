@@ -21,9 +21,9 @@ use windows::Win32::Graphics::Gdi::{
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetStockObject,
     GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, ScreenToClient, SelectObject,
     SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, DEFAULT_GUI_FONT, DRAW_TEXT_FORMAT,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, HBRUSH, HDC, HFONT, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, HBRUSH,
+    HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -1012,6 +1012,30 @@ unsafe fn measure_text(hdc: HDC, text: &str, font: HFONT) -> i32 {
     size.cx
 }
 
+/// Height needed to draw `text` wrapped inside `width`, using the same flags
+/// as the hint painter so the row can reserve the right number of lines.
+unsafe fn measure_wrapped_height(hdc: HDC, text: &str, font: HFONT, width: i32) -> i32 {
+    if font.0.is_null() || text.is_empty() {
+        return 0;
+    }
+    let previous = SelectObject(hdc, HGDIOBJ(font.0));
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: width.max(1),
+        bottom: 0,
+    };
+    let height = DrawTextW(
+        hdc,
+        &mut units,
+        &mut rect,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
+    );
+    SelectObject(hdc, previous);
+    height
+}
+
 fn point_in(rect: &RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }
@@ -1573,12 +1597,33 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
         draw_help(hdc, &fonts, dpi, card_left, card_top, card_right, palette);
     } else {
         let page_rows = rows(page);
-        let row_h = scale(ROW_H, dpi);
         let action_h = scale(64, dpi);
         let has_reset = page == Page::General;
+        let row_left = card_left + scale(24, dpi);
+        let row_right = card_right - scale(24, dpi);
+        let option_right = card_right - scale(22, dpi);
+        let mut row_heights = Vec::with_capacity(page_rows.len());
+        let mut row_text_rights = Vec::with_capacity(page_rows.len());
+        let mut row_hint_heights = Vec::with_capacity(page_rows.len());
+        for row in &page_rows {
+            let option_rects = layout_segments(hdc, row, &fonts, dpi, option_right, 0);
+            let group_left = option_rects
+                .first()
+                .map(|rect| rect.left)
+                .unwrap_or(row_right);
+            let text_right = (group_left - scale(18, dpi)).max(row_left + scale(120, dpi));
+            let text_width = (text_right - row_left).max(1);
+            let hint_h =
+                measure_wrapped_height(hdc, row.hint, fonts.hint, text_width).max(scale(16, dpi));
+            let needed = scale(18, dpi) + scale(24, dpi) + scale(4, dpi) + hint_h + scale(14, dpi);
+            row_heights.push(needed.max(scale(ROW_H, dpi)));
+            row_text_rights.push(text_right);
+            row_hint_heights.push(hint_h);
+        }
+        let rows_total: i32 = row_heights.iter().sum();
         let card_bottom = card_top
             + scale(10, dpi)
-            + row_h * page_rows.len() as i32
+            + rows_total
             + if has_reset { action_h } else { 0 }
             + scale(6, dpi);
         let card = RECT {
@@ -1593,22 +1638,19 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
         let config = config::current();
         let mut y = card_top + scale(8, dpi);
         for (index, row) in page_rows.iter().enumerate() {
-            let row_left = card_left + scale(24, dpi);
-            let row_right = card_right - scale(24, dpi);
-            let option_right = card_right - scale(22, dpi);
+            let row_h = row_heights[index];
+            let text_right = row_text_rights[index];
+            let hint_h = row_hint_heights[index];
             let center_y = y + row_h / 2;
             let option_rects = layout_segments(hdc, row, &fonts, dpi, option_right, center_y);
-            let group_left = option_rects
-                .first()
-                .map(|rect| rect.left)
-                .unwrap_or(row_right);
-            let text_right = (group_left - scale(18, dpi)).max(row_left + scale(120, dpi));
+            let content_h = scale(24, dpi) + scale(4, dpi) + hint_h;
+            let content_top = y + ((row_h - content_h) / 2).max(scale(12, dpi));
 
             let mut title = RECT {
                 left: row_left,
-                top: y + scale(20, dpi),
+                top: content_top,
                 right: text_right,
-                bottom: y + scale(42, dpi),
+                bottom: content_top + scale(24, dpi),
             };
             draw_text(
                 hdc,
@@ -1618,11 +1660,12 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
                 palette.title_fg,
                 DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
+            let hint_top = content_top + scale(24, dpi) + scale(4, dpi);
             let mut hint = RECT {
                 left: row_left,
-                top: y + scale(45, dpi),
+                top: hint_top,
                 right: text_right,
-                bottom: y + scale(66, dpi),
+                bottom: hint_top + hint_h,
             };
             draw_text(
                 hdc,
@@ -1630,7 +1673,7 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
                 &mut hint,
                 fonts.hint,
                 palette.dim_fg,
-                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
             );
 
             if let (Some(first), Some(last)) = (option_rects.first(), option_rects.last()) {
