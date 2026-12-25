@@ -1,13 +1,16 @@
 //! Office documents are previewed by the preview handler of whichever
 //! application the user has set as the default for that file type.
 //!
+//! Excel and PowerPoint use the shell preview handler directly. Word's
+//! preview handler draws a borderless web layout without paper size, so Word
+//! documents are first exported to PDF by a hidden Word automation instance
+//! and then rendered by the PDF viewer; if Word is unavailable the Word
+//! preview handler is still used as a fallback.
+//!
 //! peekrs deliberately ships no Office/WPS renderer of its own: if the machine
 //! has Microsoft Office installed it uses Office's shell preview handler; if
 //! WPS Office is the default it uses WPS's handler; if neither is available
 //! there is nothing to preview and a short explanation is shown instead.
-//! Exporting to PDF is never used because starting the document application
-//! to convert a file is much slower than letting its preview handler draw in
-//! place.
 
 use std::path::Path;
 
@@ -45,11 +48,19 @@ impl OfficeKind {
 /// cannot preview.
 pub fn preview(
     path: &Path,
-    _index: usize,
+    index: usize,
     host: Option<HostTarget>,
     generation: u64,
 ) -> Option<Rendered> {
     let kind = OfficeKind::from_path(path)?;
+    if kind == OfficeKind::Word {
+        if let Some(rendered) = crate::word_pdf::preview(path, index) {
+            crate::log::write(&format!(
+                "Office 预览：{path:?} 使用 Word 导出的纸张分页预览"
+            ));
+            return Some(rendered);
+        }
+    }
     let Some(target) = host else {
         return Some(Rendered::Message(
             "Office 预览需要系统预览窗口，当前无法启动。".to_string(),

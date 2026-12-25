@@ -147,6 +147,7 @@ pub fn run() -> Result<(), String> {
         });
 
     message_loop();
+    crate::word_pdf::shutdown();
     crate::office_host::shutdown();
     Ok(())
 }
@@ -242,6 +243,7 @@ fn run_detached(arguments: &[OsString]) -> Result<(), String> {
         parent,
     );
     message_loop();
+    crate::word_pdf::shutdown();
     crate::office_host::shutdown();
     Ok(())
 }
