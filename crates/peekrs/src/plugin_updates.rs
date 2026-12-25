@@ -1,0 +1,742 @@
+//! Official plugin catalog and update pipeline.
+//!
+//! Only packages published under `plugins-v*` releases of `Jonah-77/peekrs` are
+//! accepted. Downloads are checked against the SHA-256 digest GitHub reports
+//! for the release asset, then inspected as `.peekrs` packages (manifest id,
+//! version, flat layout and plugin ABI) before they can be installed.
+//!
+//! New optional plugins are installed and loaded immediately. Updating or
+//! reinstalling an already installed plugin is staged under
+//! `%LOCALAPPDATA%\peekrs\plugins\.pending` and swapped in before `Host::load`
+//! on the next start, because Windows keeps loaded DLLs locked.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::plugin_package;
+
+const RELEASES_API_PATH: &str = "/repos/Jonah-77/peekrs/releases?per_page=10";
+const RELEASES_PAGE_PATH: &str = "/Jonah-77/peekrs/releases";
+const TAG_MARKER: &str = "/Jonah-77/peekrs/releases/tag/plugins-v";
+const ASSET_PATH_MARKER: &str = "/Jonah-77/peekrs/releases/download/";
+const DOWNLOAD_PREFIX: &str = "https://github.com/Jonah-77/peekrs/releases/download/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OfficialPlugin {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Bundled plugins ship inside the main program and follow its releases.
+    pub bundled: bool,
+    pub formats: &'static str,
+    pub description: &'static str,
+}
+
+pub const OFFICIAL_PLUGINS: [OfficialPlugin; 4] = [
+    OfficialPlugin {
+        id: "torrent",
+        name: "种子摘要",
+        bundled: true,
+        formats: ".torrent",
+        description: "解析 BitTorrent 种子文件，显示名称、大小、文件数量与主要文件列表。",
+    },
+    OfficialPlugin {
+        id: "web",
+        name: "网页与媒体",
+        bundled: true,
+        formats: ".html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv",
+        description: "使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音频和视频；依赖本机已安装的 WebView2 运行时。",
+    },
+    OfficialPlugin {
+        id: "fonts",
+        name: "字体预览",
+        bundled: false,
+        formats: ".ttf .otf .ttc .otc .woff .woff2",
+        description: "用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2。",
+    },
+    OfficialPlugin {
+        id: "ebook",
+        name: "电子书与漫画",
+        bundled: false,
+        formats: ".epub .mobi .azw3 .fb2 .cbz .cbr",
+        description: "电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页的缩略图总览。纯文字 EPUB / FB2 / 无 DRM 的 PalmDOC MOBI 可直接阅读。",
+    },
+];
+
+pub fn official_plugin(id: &str) -> Option<&'static OfficialPlugin> {
+    OFFICIAL_PLUGINS.iter().find(|plugin| plugin.id == id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginAsset {
+    pub id: String,
+    pub version: String,
+    pub url: String,
+    /// GitHub's `sha256:<hex>` digest for the release asset.
+    pub digest: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OfficialRelease {
+    pub version: String,
+    pub assets: Vec<PluginAsset>,
+}
+
+impl OfficialRelease {
+    #[cfg(test)]
+    pub fn asset(&self, id: &str) -> Option<&PluginAsset> {
+        self.assets.iter().find(|asset| asset.id == id)
+    }
+}
+
+pub fn check_latest() -> Result<OfficialRelease, String> {
+    match crate::update::github_api_get(RELEASES_API_PATH)
+        .and_then(|body| parse_release_list(&body))
+    {
+        Ok(release) => Ok(release),
+        Err(api_error) => {
+            // The unauthenticated API allows only 60 requests per hour per IP,
+            // and the browser-side API is not always reachable from desktop
+            // networks. The releases pages have no such quota and expose the
+            // same asset links and SHA-256 digests.
+            crate::log::write(&format!(
+                "plugin: API check failed ({api_error}), trying releases page"
+            ));
+            latest_release_page()
+                .map_err(|page_error| format!("{api_error}；备用源也失败：{page_error}"))
+        }
+    }
+}
+
+fn latest_release_page() -> Result<OfficialRelease, String> {
+    let page = crate::update::github_web_get(RELEASES_PAGE_PATH)?;
+    let version = parse_latest_tag_from_page(&page).ok_or("发布页里没有插件发布")?;
+    let tag = format!("plugins-v{version}");
+    let html =
+        crate::update::github_web_get(&format!("/Jonah-77/peekrs/releases/expanded_assets/{tag}"))?;
+    parse_expanded_assets_html(&tag, &version, &html)
+}
+
+pub fn installed_versions() -> HashMap<String, String> {
+    OFFICIAL_PLUGINS
+        .iter()
+        .filter_map(|plugin| {
+            plugin_package::installed_manifest(plugin.id)
+                .map(|manifest| (plugin.id.to_string(), manifest.version))
+        })
+        .collect()
+}
+
+pub fn pending_versions() -> HashMap<String, String> {
+    let mut versions = HashMap::new();
+    let Ok(entries) = fs::read_dir(pending_dir()) else {
+        return versions;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_none_or(|extension| !extension.eq_ignore_ascii_case("peekrs"))
+        {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Some(plugin) = official_plugin(id) else {
+            continue;
+        };
+        if plugin.bundled {
+            continue;
+        }
+        if let Ok(summary) = plugin_package::inspect(&path) {
+            if summary.manifest.id == id {
+                versions.insert(id.to_string(), summary.manifest.version);
+            }
+        }
+    }
+    versions
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallResult {
+    Installed { version: String, loaded: usize },
+    PendingRestart { version: String },
+}
+
+/// Downloads, verifies and installs one official plugin package.
+pub fn download_and_install(
+    id: &str,
+    asset: &PluginAsset,
+    already_installed: bool,
+) -> Result<InstallResult, String> {
+    let plugin = official_plugin(id).ok_or_else(|| format!("不是官方插件：{id}"))?;
+    if plugin.bundled {
+        return Err(format!("「{}」随主程序内置，不需要单独安装", plugin.name));
+    }
+    if asset.id != id {
+        return Err("插件包与目标插件不匹配".into());
+    }
+    if !is_official_asset_url(&asset.url, id, &asset.version) {
+        return Err("插件包下载地址不是官方 Release".into());
+    }
+    let expected = asset
+        .digest
+        .strip_prefix("sha256:")
+        .filter(|digest| is_hex_digest(digest))
+        .ok_or("插件发布缺少有效的 SHA-256 校验值")?
+        .to_ascii_lowercase();
+
+    let staging = plugin_package::install_root().join(".staging");
+    fs::create_dir_all(&staging).map_err(|error| format!("无法创建插件暂存目录：{error}"))?;
+    let file_name = format!("{id}-{}.peekrs", asset.version);
+    let partial = staging.join(format!("{file_name}.part"));
+    let package = staging.join(&file_name);
+    let _ = fs::remove_file(&partial);
+    let _ = fs::remove_file(&package);
+
+    crate::log::write(&format!(
+        "plugin: downloading {} -> {}",
+        asset.url,
+        package.display()
+    ));
+    if let Err(error) = crate::update::download_url_to(&asset.url, &partial) {
+        let _ = fs::remove_file(&partial);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&partial, &package) {
+        let _ = fs::remove_file(&partial);
+        return Err(format!("无法保存插件包：{error}"));
+    }
+
+    let result = finish_package(id, &package, &expected, already_installed);
+    let _ = fs::remove_file(&package);
+    match result {
+        Ok((summary, result)) => {
+            crate::log::write(&format!(
+                "plugin: {id} v{} verified ({})",
+                summary.manifest.version, expected
+            ));
+            Ok(result)
+        }
+        Err(error) => {
+            crate::log::write(&format!("plugin: {id} failed: {error}"));
+            Err(error)
+        }
+    }
+}
+
+fn finish_package(
+    id: &str,
+    package: &Path,
+    expected_sha256: &str,
+    already_installed: bool,
+) -> Result<(plugin_package::PackageSummary, InstallResult), String> {
+    let actual = sha256_file(package)?;
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        return Err("插件包 SHA-256 校验失败，已取消安装".into());
+    }
+    let summary = plugin_package::inspect(package)?;
+    if summary.manifest.id != id {
+        return Err(format!(
+            "插件包声明的 id 是「{}」，与目标插件「{id}」不一致",
+            summary.manifest.id
+        ));
+    }
+    if summary.manifest.version != desired_version(package, id)? {
+        return Err("插件包版本与发布版本不一致".into());
+    }
+    plugin_package::validate_package_abi(package)?;
+
+    if already_installed {
+        let pending = pending_dir();
+        fs::create_dir_all(&pending).map_err(|error| format!("无法创建待更新目录：{error}"))?;
+        let target = pending.join(format!("{id}.peekrs"));
+        let hash_file = pending.join(format!("{id}.sha256"));
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_file(&hash_file);
+        if let Err(error) = fs::rename(package, &target) {
+            return Err(format!("无法保存待更新插件包：{error}"));
+        }
+        if let Err(error) = fs::write(&hash_file, format!("{expected_sha256}\n")) {
+            let _ = fs::remove_file(&target);
+            return Err(format!("无法保存待更新校验值：{error}"));
+        }
+        let version = summary.manifest.version.clone();
+        return Ok((summary, InstallResult::PendingRestart { version }));
+    }
+
+    let (installed, dll) = plugin_package::install(package)?;
+    let directory = dll
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| plugin_package::package_dir(&installed.manifest.id));
+    let loaded = match crate::window::load_installed_plugin(&directory) {
+        Ok(count) => count,
+        Err(error) => {
+            crate::log::write(&format!("plugin: installed but not loaded: {error}"));
+            0
+        }
+    };
+    let version = installed.manifest.version.clone();
+    Ok((installed, InstallResult::Installed { version, loaded }))
+}
+
+/// The version encoded in the package file name (`<id>-<version>.peekrs`).
+fn desired_version(package: &Path, id: &str) -> Result<String, String> {
+    let stem = package
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or("插件包文件名无效")?;
+    let prefix = format!("{id}-");
+    let version = stem
+        .strip_prefix(&prefix)
+        .ok_or("插件包文件名与插件 id 不匹配")?;
+    if parse_version(version).is_none() {
+        return Err("插件包文件名里的版本号无效".into());
+    }
+    Ok(version.to_string())
+}
+
+/// Installs any verified update packages left for this start, before the host
+/// maps plugin DLLs. Returns the number of packages applied.
+pub fn apply_pending_updates() -> usize {
+    let pending = pending_dir();
+    let Ok(entries) = fs::read_dir(&pending) else {
+        return 0;
+    };
+    let mut packages: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("peekrs"))
+        })
+        .collect();
+    packages.sort();
+
+    let mut applied = 0;
+    for package in packages {
+        let Some(id) = package
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let Some(plugin) = official_plugin(&id) else {
+            crate::log::write(&format!("plugin: ignoring unknown pending package {id}"));
+            continue;
+        };
+        if plugin.bundled {
+            crate::log::write(&format!(
+                "plugin: ignoring pending package for bundled plugin {id}"
+            ));
+            continue;
+        }
+        let hash_file = pending.join(format!("{id}.sha256"));
+        if let Ok(expected) = fs::read_to_string(&hash_file) {
+            match sha256_file(&package) {
+                Ok(actual) if actual.eq_ignore_ascii_case(expected.trim()) => {}
+                Ok(_) => {
+                    crate::log::write(&format!(
+                        "plugin: pending package {id} failed SHA-256 check, discarded"
+                    ));
+                    let _ = fs::remove_file(&package);
+                    let _ = fs::remove_file(&hash_file);
+                    continue;
+                }
+                Err(error) => {
+                    crate::log::write(&format!(
+                        "plugin: cannot hash pending package {id}: {error}"
+                    ));
+                    continue;
+                }
+            }
+        }
+        match plugin_package::install(&package) {
+            Ok((summary, _)) => {
+                crate::log::write(&format!(
+                    "plugin: applied pending update {} v{}",
+                    summary.manifest.id, summary.manifest.version
+                ));
+                let _ = fs::remove_file(&package);
+                let _ = fs::remove_file(&hash_file);
+                applied += 1;
+            }
+            Err(error) => {
+                crate::log::write(&format!(
+                    "plugin: applying pending package {id} failed: {error}"
+                ));
+            }
+        }
+    }
+    applied
+}
+
+fn pending_dir() -> PathBuf {
+    plugin_package::install_root().join(".pending")
+}
+
+fn parse_release_list(body: &str) -> Result<OfficialRelease, String> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|error| format!("解析插件发布信息失败：{error}"))?;
+    let releases = value.as_array().ok_or("插件发布信息不是列表")?;
+    let mut best: Option<(u64, u64, u64, String, &Value)> = None;
+    for release in releases {
+        if release
+            .get("draft")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || release
+                .get("prerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(tag) = release.get("tag_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(version) = tag.strip_prefix("plugins-v") else {
+            continue;
+        };
+        let Some(key) = parse_version(version) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|current| key > (current.0, current.1, current.2))
+        {
+            best = Some((key.0, key.1, key.2, version.to_string(), release));
+        }
+    }
+    let Some((_, _, _, version, release)) = best else {
+        return Err("还没有找到官方插件发布".into());
+    };
+    let tag = format!("plugins-v{version}");
+    let mut assets = Vec::new();
+    if let Some(list) = release.get("assets").and_then(Value::as_array) {
+        for asset in list {
+            let Some(name) = asset.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(plugin) = OFFICIAL_PLUGINS.iter().find(|plugin| {
+                name == format!("{}-{version}.peekrs", plugin.id)
+                    || (name.starts_with(&format!("{}-", plugin.id)) && name.ends_with(".peekrs"))
+            }) else {
+                continue;
+            };
+            if assets.iter().any(|item: &PluginAsset| item.id == plugin.id) {
+                continue;
+            }
+            let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(digest) = asset.get("digest").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(hash) = digest
+                .strip_prefix("sha256:")
+                .filter(|hash| is_hex_digest(hash))
+            else {
+                continue;
+            };
+            if !is_official_asset_url(url, plugin.id, &version) {
+                continue;
+            }
+            if !url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/")) {
+                continue;
+            }
+            assets.push(PluginAsset {
+                id: plugin.id.to_string(),
+                version: version.clone(),
+                url: url.to_string(),
+                digest: format!("sha256:{}", hash.to_ascii_lowercase()),
+            });
+        }
+    }
+    if assets.is_empty() {
+        return Err(format!("插件发布 {tag} 里没有可用的官方插件包"));
+    }
+    Ok(OfficialRelease { version, assets })
+}
+
+fn parse_latest_tag_from_page(page: &str) -> Option<String> {
+    let mut best: Option<((u64, u64, u64), String)> = None;
+    for (index, _) in page.match_indices(TAG_MARKER) {
+        let after = &page[index + TAG_MARKER.len()..];
+        let end = after
+            .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
+            .unwrap_or(after.len());
+        let version = &after[..end];
+        let Some(key) = parse_version(version) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|current| key > current.0) {
+            best = Some((key, version.to_string()));
+        }
+    }
+    best.map(|(_, version)| version)
+}
+
+fn parse_expanded_assets_html(
+    tag: &str,
+    version: &str,
+    html: &str,
+) -> Result<OfficialRelease, String> {
+    let positions: Vec<usize> = html
+        .match_indices(ASSET_PATH_MARKER)
+        .map(|(index, _)| index)
+        .collect();
+    let mut assets: Vec<PluginAsset> = Vec::new();
+    for (index, position) in positions.iter().enumerate() {
+        let end = positions.get(index + 1).copied().unwrap_or(html.len());
+        let segment = &html[*position..end];
+        let after_marker = &segment[ASSET_PATH_MARKER.len()..];
+        let Some(quote) = after_marker.find('"') else {
+            continue;
+        };
+        let path_tail = &after_marker[..quote];
+        let Some((url_tag, name)) = path_tail.split_once('/') else {
+            continue;
+        };
+        if url_tag != tag {
+            continue;
+        }
+        let Some(plugin) = OFFICIAL_PLUGINS
+            .iter()
+            .find(|plugin| name == format!("{}-{version}.peekrs", plugin.id))
+        else {
+            continue;
+        };
+        if assets.iter().any(|item| item.id == plugin.id) {
+            continue;
+        }
+        let Some(digest_at) = segment.find("sha256:") else {
+            continue;
+        };
+        let digest_rest = &segment[digest_at + "sha256:".len()..];
+        if digest_rest.len() < 64 {
+            continue;
+        }
+        let hash = &digest_rest[..64];
+        if !is_hex_digest(hash) {
+            continue;
+        }
+        let url = format!("https://github.com{ASSET_PATH_MARKER}{path_tail}");
+        if !url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/"))
+            || !is_official_asset_url(&url, plugin.id, version)
+        {
+            continue;
+        }
+        assets.push(PluginAsset {
+            id: plugin.id.to_string(),
+            version: version.to_string(),
+            url,
+            digest: format!("sha256:{}", hash.to_ascii_lowercase()),
+        });
+    }
+    if assets.is_empty() {
+        return Err(format!("插件发布 {tag} 里没有可用的官方插件包"));
+    }
+    Ok(OfficialRelease {
+        version: version.to_string(),
+        assets,
+    })
+}
+
+fn is_official_asset_url(url: &str, id: &str, version: &str) -> bool {
+    let Some(rest) = url.strip_prefix(DOWNLOAD_PREFIX) else {
+        return false;
+    };
+    let Some((tag, name)) = rest.split_once('/') else {
+        return false;
+    };
+    tag.strip_prefix("plugins-v")
+        .and_then(parse_version)
+        .is_some()
+        && name == format!("{id}-{version}.peekrs")
+}
+
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn is_hex_digest(text: &str) -> bool {
+    text.len() == 64 && text.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|error| format!("无法打开插件包校验：{error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("读取插件包失败：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release_json(tag: &str, assets: &[(&str, &str, &str)]) -> String {
+        let assets: Vec<String> = assets
+            .iter()
+            .map(|(name, url, digest)| {
+                format!(r#"{{"name":"{name}","browser_download_url":"{url}","digest":"{digest}"}}"#)
+            })
+            .collect();
+        format!(
+            r#"[{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[{}]}}]"#,
+            assets.join(",")
+        )
+    }
+
+    #[test]
+    fn parses_latest_plugin_release_and_assets() {
+        let hash = "a".repeat(64);
+        let tag = "plugins-v1.2.3";
+        let fonts_url =
+            "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.2.3/fonts-1.2.3.peekrs";
+        let body = release_json(
+            tag,
+            &[
+                ("fonts-1.2.3.peekrs", fonts_url, &format!("sha256:{hash}")),
+                (
+                    "torrent-1.2.3.peekrs",
+                    "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.2.3/torrent-1.2.3.peekrs",
+                    &format!("sha256:{hash}"),
+                ),
+            ],
+        );
+        let release = parse_release_list(&body).unwrap();
+        assert_eq!(release.version, "1.2.3");
+        let fonts = release.asset("fonts").unwrap();
+        assert_eq!(fonts.url, fonts_url);
+        assert_eq!(fonts.digest, format!("sha256:{hash}"));
+        assert!(release.asset("torrent").is_some());
+    }
+
+    #[test]
+    fn picks_newest_plugin_release() {
+        let hash = "b".repeat(64);
+        let old_url =
+            "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/fonts-1.0.0.peekrs";
+        let new_url =
+            "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.1.0/fonts-1.1.0.peekrs";
+        let body = format!(
+            "[{},{},{}]",
+            r#"{"tag_name":"v2.0.0","assets":[]}"#,
+            release_json(
+                "plugins-v1.0.0",
+                &[("fonts-1.0.0.peekrs", old_url, &format!("sha256:{hash}"))]
+            )
+            .trim_start_matches('[')
+            .trim_end_matches(']'),
+            release_json(
+                "plugins-v1.1.0",
+                &[("fonts-1.1.0.peekrs", new_url, &format!("sha256:{hash}"))]
+            )
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+        );
+        let release = parse_release_list(&body).unwrap();
+        assert_eq!(release.version, "1.1.0");
+        assert_eq!(release.asset("fonts").unwrap().url, new_url);
+    }
+
+    #[test]
+    fn rejects_non_official_assets() {
+        let hash = "c".repeat(64);
+        let bad = release_json(
+            "plugins-v1.0.0",
+            &[
+                (
+                    "fonts-1.0.0.peekrs",
+                    "https://example.com/fonts-1.0.0.peekrs",
+                    &format!("sha256:{hash}"),
+                ),
+                (
+                    "ebook-1.0.0.peekrs",
+                    "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/ebook-1.0.0.peekrs",
+                    "md5:1234",
+                ),
+            ],
+        );
+        assert!(parse_release_list(&bad).is_err());
+    }
+
+    #[test]
+    fn falls_back_to_release_page_tags_and_digests() {
+        let hash = "d".repeat(64);
+        let page = r#"
+            <a href="/Jonah-77/peekrs/releases/tag/v1.0.0">v1.0.0</a>
+            <a href="/Jonah-77/peekrs/releases/tag/plugins-v1.0.0">plugins-v1.0.0</a>
+            <a href="/Jonah-77/peekrs/releases/tag/plugins-v1.1.0">plugins-v1.1.0</a>
+        "#;
+        assert_eq!(parse_latest_tag_from_page(page).as_deref(), Some("1.1.0"));
+
+        let html = format!(
+            r#"
+            <a href="/Jonah-77/peekrs/releases/download/plugins-v1.1.0/fonts-1.1.0.peekrs" rel="nofollow">fonts</a>
+            <span>sha256:{hash}</span>
+            <a href="/Jonah-77/peekrs/releases/download/plugins-v1.1.0/SHA256SUMS.txt">sums</a>
+            "#
+        );
+        let release = parse_expanded_assets_html("plugins-v1.1.0", "1.1.0", &html).unwrap();
+        assert_eq!(release.version, "1.1.0");
+        let fonts = release.asset("fonts").unwrap();
+        assert_eq!(
+            fonts.url,
+            "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.1.0/fonts-1.1.0.peekrs"
+        );
+        assert_eq!(fonts.digest, format!("sha256:{hash}"));
+        assert!(release.asset("ebook").is_none());
+    }
+
+    #[test]
+    fn checks_official_asset_url() {
+        assert!(is_official_asset_url(
+            "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/fonts-1.0.0.peekrs",
+            "fonts",
+            "1.0.0"
+        ));
+        assert!(!is_official_asset_url(
+            "https://github.com/other/peekrs/releases/download/plugins-v1.0.0/fonts-1.0.0.peekrs",
+            "fonts",
+            "1.0.0"
+        ));
+        assert!(!is_official_asset_url(
+            "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/ebook-1.0.0.peekrs",
+            "fonts",
+            "1.0.0"
+        ));
+    }
+}

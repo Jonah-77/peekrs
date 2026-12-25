@@ -104,7 +104,7 @@ pub fn download_by_tag(tag: &str) -> Result<PathBuf, String> {
     download_update(&release)
 }
 
-fn is_newer(latest: &str, current: &str) -> bool {
+pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
     let parse = |text: &str| -> Vec<u64> {
         text.trim_start_matches(['v', 'V'])
             .split('.')
@@ -307,7 +307,29 @@ impl Drop for Handle {
     }
 }
 
+/// Reads a small JSON response from GitHub's API.
+pub(crate) fn github_api_get(path_text: &str) -> Result<String, String> {
+    https_get_with_accept(API_HOST, path_text, "application/vnd.github+json")
+}
+
+/// Reads a GitHub web page (used as a quota-free fallback when the API is
+/// rate-limited on a shared connection).
+pub(crate) fn github_web_get(path_text: &str) -> Result<String, String> {
+    https_get_with_accept("github.com", path_text, "text/html")
+}
+
+/// Downloads an already-vetted official URL to `dest`.
+pub(crate) fn download_url_to(url: &str, dest: &Path) -> Result<(), String> {
+    DOWNLOAD_RECEIVED.store(0, Ordering::Relaxed);
+    DOWNLOAD_TOTAL.store(0, Ordering::Relaxed);
+    https_download(url, dest)
+}
+
 fn https_get(host_text: &str, path_text: &str) -> Result<String, String> {
+    https_get_with_accept(host_text, path_text, "application/vnd.github+json")
+}
+
+fn https_get_with_accept(host_text: &str, path_text: &str, accept: &str) -> Result<String, String> {
     let agent = wide(&format!("peekrs/{}", env!("CARGO_PKG_VERSION")));
     let host = wide(host_text);
     let path = wide(path_text);
@@ -358,10 +380,9 @@ fn https_get(host_text: &str, path_text: &str) -> Result<String, String> {
         // GitHub rejects requests without a User-Agent. The length passed to WinHTTP
         // excludes the trailing NUL, so this vector is built without one - an embedded
         // NUL makes the call fail with E_INVALIDARG.
-        let headers: Vec<u16> =
-            format!("User-Agent: {USER_AGENT}\r\nAccept: application/vnd.github+json\r\n")
-                .encode_utf16()
-                .collect();
+        let headers: Vec<u16> = format!("User-Agent: {USER_AGENT}\r\nAccept: {accept}\r\n")
+            .encode_utf16()
+            .collect();
 
         WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
             .map_err(|error| format!("发送请求失败：{error}"))?;
@@ -385,9 +406,9 @@ fn https_get(host_text: &str, path_text: &str) -> Result<String, String> {
             }
             body.extend_from_slice(&chunk[..read as usize]);
 
-            // The release payload is a few KiB; anything larger is not something
-            // this check needs.
-            if body.len() > 64 * 1024 {
+            // The release payload is normally a few KiB; the plugin release
+            // list can be larger, so allow up to 512 KiB before truncating.
+            if body.len() > 512 * 1024 {
                 break;
             }
         }
