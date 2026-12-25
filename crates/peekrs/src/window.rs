@@ -2394,6 +2394,16 @@ pub fn hwnd() -> HWND {
     with_state(|state| state.hwnd).unwrap_or_default()
 }
 
+/// Loads a freshly installed plugin directory into the running host. Used by
+/// the settings page after an optional plugin finishes installing.
+pub(crate) fn load_installed_plugin(directory: &Path) -> Result<usize, String> {
+    let mut guard = HOST.lock().unwrap_or_else(|error| error.into_inner());
+    guard
+        .as_mut()
+        .map(|host| host.load_installed(directory))
+        .unwrap_or_else(|| Err("插件宿主尚未初始化".into()))
+}
+
 /// The host-owned container plugins parent their windows to.
 fn container() -> HWND {
     HWND(CONTENT_HOST.load(Ordering::SeqCst) as *mut c_void)
@@ -3527,13 +3537,7 @@ impl State {
                     .parent()
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| crate::plugin_package::package_dir(&summary.manifest.id));
-                let loaded = {
-                    let mut guard = HOST.lock().unwrap_or_else(|error| error.into_inner());
-                    guard
-                        .as_mut()
-                        .map(|host| host.load_installed(&directory))
-                        .unwrap_or_else(|| Err("插件宿主尚未初始化".into()))
-                };
+                let loaded = load_installed_plugin(&directory);
                 let name = summary.manifest.name.clone();
                 let extensions = summary.extensions_text();
                 let message = match loaded {

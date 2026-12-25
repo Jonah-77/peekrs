@@ -6,6 +6,9 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use libloading::Symbol;
+use peekrs_abi::{EntryFn, ENTRY_SYMBOL};
+
 const MANIFEST_NAME: &str = "manifest.txt";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PACKAGE_ENTRIES: usize = 24;
@@ -57,6 +60,77 @@ pub fn install_root() -> PathBuf {
 /// Directory a plugin with this id is installed to.
 pub fn package_dir(id: &str) -> PathBuf {
     install_root().join(id)
+}
+
+/// Reads the manifest of an already unpacked plugin, if it is installed.
+pub fn installed_manifest(id: &str) -> Option<Manifest> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let text = std::fs::read_to_string(package_dir(id).join(MANIFEST_NAME)).ok()?;
+    let manifest = parse_manifest(&text).ok()?;
+    (manifest.id == id).then_some(manifest)
+}
+
+/// Extracts the entry DLL to a temporary file and checks its ABI version before
+/// a package is allowed to replace an installed plugin.
+pub fn validate_package_abi(path: &Path) -> Result<(), String> {
+    let summary = inspect(path)?;
+    let entry_name = summary.manifest.entry.clone();
+    let file = File::open(path).map_err(|error| format!("无法打开插件包：{error}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| format!("不是有效的 .peekrs 插件包：{error}"))?;
+    let entry = archive
+        .by_name(&entry_name)
+        .map_err(|_| format!("插件包里找不到入口文件：{entry_name}"))?;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = std::env::temp_dir().join(format!("peekrs-abi-{}-{stamp}.dll", std::process::id()));
+
+    let result = (|| -> Result<(), String> {
+        let mut file = File::create(&temp).map_err(|error| format!("无法创建临时 DLL：{error}"))?;
+        std::io::copy(&mut entry.take(MAX_ENTRY_BYTES + 1), &mut file)
+            .map_err(|error| format!("无法解压入口 DLL：{error}"))?;
+        if file.metadata().map(|meta| meta.len()).unwrap_or(0) > MAX_ENTRY_BYTES {
+            return Err("入口 DLL 超过 128 MB".into());
+        }
+        file.flush().ok();
+        drop(file);
+
+        // SAFETY: the temporary file was written and closed above; the library
+        // and the symbol it returns stay alive until the ABI check completes.
+        unsafe {
+            let library = libloading::Library::new(&temp)
+                .map_err(|error| format!("入口 DLL 无法加载：{error}"))?;
+            let symbol: Symbol<EntryFn> = library
+                .get(ENTRY_SYMBOL)
+                .map_err(|error| format!("缺少 peekrs_plugin_entry_v1：{error}"))?;
+            let table = symbol();
+            if table.is_null() {
+                return Err("插件入口返回了空表".into());
+            }
+            let table_ref = &*table;
+            if !table_ref.is_compatible() {
+                return Err(format!(
+                    "ABI 不兼容（插件 ABI {}，本程序 ABI {}）",
+                    table_ref.abi_version,
+                    peekrs_abi::ABI_VERSION
+                ));
+            }
+            drop(library);
+        }
+        Ok(())
+    })();
+
+    let _ = std::fs::remove_file(&temp);
+    result
 }
 
 /// Reads the package's manifest and reports what installing it would do.

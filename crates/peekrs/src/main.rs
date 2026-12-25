@@ -41,6 +41,7 @@ mod office_host;
 mod paint;
 mod pdf;
 mod plugin_package;
+mod plugin_updates;
 mod render;
 mod rtf;
 mod selection;

@@ -20,6 +20,8 @@ repository = "https://github.com/Jonah-77/peekrs"
 [workspace.dependencies]
 peekrs-abi = { path = "crates/peekrs-abi" }
 libloading = "0.8"
+serde_json = "1"
+sha2 = "0.11"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

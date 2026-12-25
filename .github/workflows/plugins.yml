@@ -50,6 +50,16 @@ jobs:
           $assets = @(Get-ChildItem dist\plugins\*.peekrs -File)
           if ($assets.Count -ne 4) { throw "expected 4 plugin packages, got $($assets.Count)" }
 
+      - name: Generate plugin checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem dist\plugins\*.peekrs -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -LiteralPath dist\plugins\SHA256SUMS.txt -Encoding ascii
+          Get-Content -LiteralPath dist\plugins\SHA256SUMS.txt
+
       - name: Publish plugin GitHub Release
         shell: pwsh
         env:
@@ -57,8 +67,10 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag.Substring('plugins-v'.Length)
-          $assets = @(Get-ChildItem dist\plugins\*.peekrs | ForEach-Object FullName)
-          if ($assets.Count -ne 4) { throw "expected 4 plugin packages, got $($assets.Count)" }
+          $packages = @(Get-ChildItem dist\plugins\*.peekrs -File | ForEach-Object FullName)
+          if ($packages.Count -ne 4) { throw "expected 4 plugin packages, got $($packages.Count)" }
+          $assets = @($packages + (Join-Path $PWD 'dist\plugins\SHA256SUMS.txt'))
+          if ($assets.Count -ne 5) { throw "expected 4 plugin packages and checksums" }
 
           $notes = Join-Path $PWD "docs\release-notes\$tag.md"
           $title = "peekrs plugins $version"

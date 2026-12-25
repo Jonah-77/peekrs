@@ -106,6 +106,9 @@ pub fn run() -> Result<(), String> {
     let config = crate::config::init();
     crate::log::write(&format!("外观：{}", config.theme.as_str()));
 
+    // Apply verified plugin updates before the host maps any DLLs, while the
+    // old files are still unlocked.
+    crate::plugin_updates::apply_pending_updates();
     let host = Host::load();
     window::init(host, false)?;
     hook::install();
