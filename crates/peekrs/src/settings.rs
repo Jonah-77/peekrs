@@ -497,6 +497,14 @@ pub fn open() {
         };
 
         let current_dpi = with_state(|state| state.dpi).unwrap_or(layout.dpi);
+        // Reopening settings always starts from the preview page, even if the
+        // window was closed while looking at About or Help.
+        with_state_mut(|state| {
+            state.page = Page::Preview;
+            state.focus_row = 0;
+            state.hovered = None;
+            state.keyboard = false;
+        });
         if current_dpi != layout.dpi {
             if let Some(old) = with_state_mut(|state| {
                 let old = state.fonts;
@@ -517,6 +525,7 @@ pub fn open() {
             layout.height,
             SWP_SHOWWINDOW,
         );
+        let _ = InvalidateRect(Some(hwnd), None, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
         let _ = SetForegroundWindow(hwnd);
