@@ -30,14 +30,19 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 
 ### 官方 `.peekrs` 插件
 
-| 插件 | 支持格式 | 说明 |
-| --- | --- | --- |
-| `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张；WOFF 由插件解包，WOFF2 使用 `woff2-patched`；网页字体内存解码后写临时 SFNT 文件交给 GDI，绘制结束删除 |
-| `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书提取书名、目录与正文；漫画取前 8 页生成缩略图总览；MOBI / AZW3 只支持未压缩与 PalmDOC LZ77，遇到 DRM 或 HUFF/CDIC 会提示不支持，暂不支持 CHM |
-| `torrent` | `.torrent` | 解析种子并生成文字摘要 |
-| `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热 |
+插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包。插件按依赖、体积和常用程度分为两类：
 
-插件包会随 Release 附件上传，同时放在便携包和安装包的 `plugin-packages\` 目录。插件列表与下载入口见根目录 [README](../README.md) 和 [plugins/README.md](../plugins/README.md)。
+- 默认内置插件：`web`、`torrent`，随主程序和便携版一起提供，插件 Release 中的同名包用于离线重装或手动更新；
+- 可自选插件：`fonts`、`ebook`，不随主程序附带，按需下载安装。
+
+| 插件 | 分类 | 支持格式 | 说明 |
+| --- | --- | --- | --- |
+| `torrent` | 默认内置 | `.torrent` | 解析种子并生成文字摘要 |
+| `web` | 默认内置 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热 |
+| `fonts` | 可自选 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张；WOFF 由插件解包，WOFF2 使用 `woff2-patched`；网页字体内存解码后写临时 SFNT 文件交给 GDI，绘制结束删除 |
+| `ebook` | 可自选 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书提取书名、目录与正文；漫画取前 8 页生成缩略图总览；MOBI / AZW3 只支持未压缩与 PalmDOC LZ77，遇到 DRM 或 HUFF/CDIC 会提示不支持，暂不支持 CHM |
+
+插件列表与下载入口见根目录 [README](../README.md) 和 [plugins/README.md](../plugins/README.md)。
 
 ### 规划中
 
@@ -109,13 +114,21 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 
 输出位于 `dist\plugins\<id>-<version>.peekrs`。完整发布包用 `pwsh .\scripts\package.ps1`（未构建时去掉 `-SkipBuild`，缺少 pdfium 时加 `-DownloadPdfium`，需要 Inno Setup 6 的 `ISCC.exe`）。便携版输出 `dist\peekrs-<version>-win64-portable.zip`，安装包输出 `dist\peekrs-<version>-win64-setup.exe`。
 
-发版流程：
+主程序发版：
 
-1. 更新根目录 `Cargo.toml` 的 `[workspace.package].version` 与需要的插件版本，同步 `Cargo.lock`；
+1. 更新根目录 `Cargo.toml` 的 `[workspace.package].version`，同步 `Cargo.lock`；
 2. 写 `docs/release-notes/vX.Y.Z.md`；
 3. 提交并推送 `main`，CI 通过；
-4. 创建并推送 `vX.Y.Z` 标签，`.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致，构建便携包、安装包与插件包，并创建 GitHub Release；
+4. 创建并推送 `vX.Y.Z` 标签，`.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致，构建便携包和安装包，并创建只包含这两个安装包的 GitHub Release；
 5. 发布后核对 Release 资产是否齐全。
+
+插件发版：
+
+1. 按需修改要更新的插件版本号（`Cargo.toml`、`package/manifest.txt`、`src/lib.rs` 中的 `VERSION`）；
+2. 同步更新根目录 README 与 `plugins/README.md` 中的下载链接；
+3. 写 `docs/release-notes/plugins-vX.Y.Z.md`；
+4. 提交并推送 `main`，创建并推送 `plugins-vX.Y.Z` 标签，`.github/workflows/plugins.yml` 会打包四个官方 `.peekrs` 并创建单独的插件 Release；
+5. 发布后核对四个插件包资产与 README 链接是否一致。
 
 日常修复和功能直接提交到 `main`，不在日常提交中改版本号或打标签。
 
@@ -124,7 +137,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 - 用户插件：`%LOCALAPPDATA%\peekrs\plugins\<id>\`
 - 配置与缓存：`%LOCALAPPDATA%\peekrs\`
 - 日志：`%TEMP%\peekrs.log`
-- 便携目录示例：`<便携目录>\peekrs.exe`、`plugins\`、`pdfium.dll`、`plugin-packages\`
+- 便携目录示例：`<便携目录>\peekrs.exe`、`plugins\`、`pdfium.dll`
 
 部署便携版前先确认没有正在进行的预览操作，结束 `peekrs.exe` 后覆盖文件并重启，检查日志中的“已加载 N 个插件”。
 
@@ -190,5 +203,5 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 3. 运行 fmt、clippy、test 确认基线通过；查看 GitHub Actions 最近一次运行是否成功；
 4. 需要新增格式时，按“零成本进内置 / 低成本并入已有插件 / 重依赖做独立插件”判断；
 5. 需要新增插件时，复制 `templates/plugin-template`，修改包名、入口 DLL、清单，打包后安装并实际预览验证；
-6. 发布前确认版本号、`docs/release-notes/vX.Y.Z.md`、插件版本和清单一致，标签 `vX.Y.Z` 与根目录版本一致；
+6. 主程序发布前确认版本号、`docs/release-notes/vX.Y.Z.md` 与标签 `vX.Y.Z` 一致；插件发布前确认插件版本、README 下载链接与标签 `plugins-vX.Y.Z` 一致；
 7. 提交前检查是否有不该公开的路径、姓名、内部称呼或临时文件。

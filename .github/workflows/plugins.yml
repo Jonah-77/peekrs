@@ -1,0 +1,80 @@
+name: plugins
+
+on:
+  push:
+    tags:
+      - 'plugins-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  plugin-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify plugin release tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.Substring('plugins-v'.Length)
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "plugin release tag $tag must look like plugins-vX.Y.Z"
+          }
+          $manifests = Get-ChildItem plugins\*\package\manifest.txt -File
+          if ($manifests.Count -ne 4) { throw "expected 4 official plugin manifests, got $($manifests.Count)" }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build plugin packages
+        shell: pwsh
+        run: |
+          foreach ($name in @('peekrs-plugin-fonts', 'peekrs-plugin-ebook', 'peekrs-plugin-torrent', 'peekrs-plugin-web')) {
+            ./scripts/pack-plugin.ps1 -Name $name
+            if ($LASTEXITCODE -ne 0) { throw "plugin packaging failed: $name" }
+          }
+          $assets = @(Get-ChildItem dist\plugins\*.peekrs -File)
+          if ($assets.Count -ne 4) { throw "expected 4 plugin packages, got $($assets.Count)" }
+
+      - name: Publish plugin GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.Substring('plugins-v'.Length)
+          $assets = @(Get-ChildItem dist\plugins\*.peekrs | ForEach-Object FullName)
+          if ($assets.Count -ne 4) { throw "expected 4 plugin packages, got $($assets.Count)" }
+
+          $notes = Join-Path $PWD "docs\release-notes\$tag.md"
+          $title = "peekrs plugins $version"
+          $null = & gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            if (Test-Path -LiteralPath $notes) {
+              & gh release edit $tag --title $title --notes-file $notes
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+            }
+          } else {
+            if (Test-Path -LiteralPath $notes) {
+              & gh release create $tag @assets --title $title --notes-file $notes --verify-tag
+            } else {
+              & gh release create $tag @assets --title $title --generate-notes --verify-tag
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }

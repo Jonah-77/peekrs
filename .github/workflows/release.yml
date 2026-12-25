@@ -60,8 +60,8 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag.TrimStart([char[]]@('v', 'V'))
-          $assets = @(Get-ChildItem dist\peekrs-*-win64-portable.zip, dist\peekrs-*-win64-setup.exe, dist\plugins\*.peekrs | ForEach-Object FullName)
-          if ($assets.Count -ne 6) { throw "expected 6 release assets, got $($assets.Count)" }
+          $assets = @(Get-ChildItem dist\peekrs-*-win64-portable.zip, dist\peekrs-*-win64-setup.exe | ForEach-Object FullName)
+          if ($assets.Count -ne 2) { throw "expected 2 release assets, got $($assets.Count)" }
 
           $notes = Join-Path $PWD "docs\release-notes\$tag.md"
           $null = & gh release view $tag 2>$null

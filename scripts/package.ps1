@@ -133,18 +133,6 @@ Copy-Item -LiteralPath (Join-Path $RepoRoot 'LICENSE') -Destination (Join-Path $
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'licenses\pdfium-LICENSE.txt') -Destination (Join-Path $stage 'pdfium-LICENSE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'README.md') -Destination (Join-Path $stage 'README.md') -Force
 
-# 可选插件包：随便携包 / 安装器放进 plugin-packages\，用户选中 .peekrs 按空格即可安装。
-$packagesDir = Join-Path $stage 'plugin-packages'
-New-Item -ItemType Directory -Force -Path $packagesDir | Out-Null
-foreach ($pluginName in @('peekrs-plugin-fonts', 'peekrs-plugin-ebook', 'peekrs-plugin-torrent', 'peekrs-plugin-web')) {
-    Write-Step "打包插件：$pluginName"
-    $packed = & (Join-Path $RepoRoot 'scripts\pack-plugin.ps1') -Name $pluginName -TargetDir $TargetDir
-    if (-not $packed -or -not (Test-Path -LiteralPath $packed -PathType Leaf)) {
-        throw "插件打包失败：$pluginName"
-    }
-    Copy-Item -LiteralPath $packed -Destination (Join-Path $packagesDir ([System.IO.Path]::GetFileName($packed))) -Force
-}
-
 $zipPath = Join-Path $OutputDir "peekrs-$Version-win64-portable.zip"
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 Write-Step "打包便携版：$([System.IO.Path]::GetFileName($zipPath))"
