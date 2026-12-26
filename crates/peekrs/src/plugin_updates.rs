@@ -213,44 +213,60 @@ struct RawAsset {
 
 fn resolve_release(
     tag: &str,
-    version: &str,
     plugins: Vec<PluginInfo>,
     raw_assets: &[RawAsset],
 ) -> Result<OfficialRelease, String> {
-    let mut assets = Vec::new();
+    // Each plugin keeps its own version while sharing one `plugins-v*` release
+    // tag: the release version tracks the bundle, not every package inside it.
+    // Read the package version from `<id>-<semver>.peekrs` instead of assuming
+    // every asset matches the release tag. If a release ever carries several
+    // packages for the same plugin, prefer the newest semver.
+    let release_version = tag.strip_prefix("plugins-v").unwrap_or(tag).to_string();
+    let mut assets: Vec<PluginAsset> = Vec::new();
     for plugin in &plugins {
-        let expected_name = format!("{}-{version}.peekrs", plugin.id);
-        let Some(raw) = raw_assets.iter().find(|asset| asset.name == expected_name) else {
-            continue;
-        };
-        if assets.iter().any(|item: &PluginAsset| item.id == plugin.id) {
-            continue;
+        let prefix = format!("{}-", plugin.id);
+        let mut best: Option<((u64, u64, u64), PluginAsset)> = None;
+        for raw in raw_assets {
+            let Some(stem) = raw.name.strip_suffix(".peekrs") else {
+                continue;
+            };
+            let Some(version) = stem.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Some(key) = parse_version(version) else {
+                continue;
+            };
+            if !is_official_asset_url(&raw.url, &plugin.id, version)
+                || !raw.url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/"))
+            {
+                continue;
+            }
+            let Some(hash) = raw
+                .digest
+                .strip_prefix("sha256:")
+                .filter(|hash| is_hex_digest(hash))
+            else {
+                continue;
+            };
+            let candidate = PluginAsset {
+                id: plugin.id.clone(),
+                version: version.to_string(),
+                url: raw.url.clone(),
+                digest: format!("sha256:{}", hash.to_ascii_lowercase()),
+            };
+            if best.as_ref().is_none_or(|(best_key, _)| key > *best_key) {
+                best = Some((key, candidate));
+            }
         }
-        let Some(hash) = raw
-            .digest
-            .strip_prefix("sha256:")
-            .filter(|hash| is_hex_digest(hash))
-        else {
-            continue;
-        };
-        if !is_official_asset_url(&raw.url, &plugin.id, version) {
-            continue;
+        if let Some((_, asset)) = best {
+            assets.push(asset);
         }
-        if !raw.url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/")) {
-            continue;
-        }
-        assets.push(PluginAsset {
-            id: plugin.id.clone(),
-            version: version.to_string(),
-            url: raw.url.clone(),
-            digest: format!("sha256:{}", hash.to_ascii_lowercase()),
-        });
     }
     if assets.is_empty() {
         return Err(format!("插件发布 {tag} 里没有可用的官方插件包"));
     }
     Ok(OfficialRelease {
-        version: version.to_string(),
+        version: release_version,
         plugins,
         assets,
     })
@@ -304,7 +320,7 @@ fn latest_release_page() -> Result<OfficialRelease, String> {
     let tag = format!("plugins-v{version}");
     let html =
         crate::update::github_web_get(&format!("/Jonah-77/peekrs/releases/expanded_assets/{tag}"))?;
-    parse_expanded_assets_html(&tag, &version, &html)
+    parse_expanded_assets_html(&tag, &html)
 }
 
 pub fn installed_versions() -> HashMap<String, String> {
@@ -774,7 +790,7 @@ fn parse_release_list(body: &str) -> Result<OfficialRelease, String> {
         }
     }
     let plugins = load_catalog(catalog.as_deref(), &tag);
-    resolve_release(&tag, &version, plugins, &raw_assets)
+    resolve_release(&tag, plugins, &raw_assets)
 }
 
 fn parse_latest_tag_from_page(page: &str) -> Option<String> {
@@ -795,11 +811,7 @@ fn parse_latest_tag_from_page(page: &str) -> Option<String> {
     best.map(|(_, version)| version)
 }
 
-fn parse_expanded_assets_html(
-    tag: &str,
-    version: &str,
-    html: &str,
-) -> Result<OfficialRelease, String> {
+fn parse_expanded_assets_html(tag: &str, html: &str) -> Result<OfficialRelease, String> {
     let positions: Vec<usize> = html
         .match_indices(ASSET_PATH_MARKER)
         .map(|(index, _)| index)
@@ -848,7 +860,7 @@ fn parse_expanded_assets_html(
         });
     }
     let plugins = load_catalog(catalog.as_deref(), tag);
-    resolve_release(tag, version, plugins, &raw_assets)
+    resolve_release(tag, plugins, &raw_assets)
 }
 
 fn is_official_asset_url(url: &str, id: &str, version: &str) -> bool {
@@ -972,6 +984,39 @@ mod tests {
     }
 
     #[test]
+    fn parses_plugin_versions_independent_from_release_version() {
+        let hash = "f".repeat(64);
+        let release = release_json(
+            "plugins-v1.0.3",
+            &[
+                (
+                    "mesh3d-1.0.0.peekrs",
+                    "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.3/mesh3d-1.0.0.peekrs",
+                    &format!("sha256:{hash}"),
+                ),
+                (
+                    "web-1.0.1.peekrs",
+                    "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.3/web-1.0.1.peekrs",
+                    &format!("sha256:{hash}"),
+                ),
+                (
+                    "web-1.0.2.peekrs",
+                    "https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.3/web-1.0.2.peekrs",
+                    &format!("sha256:{hash}"),
+                ),
+            ],
+        );
+        let release = parse_release_list(&release).unwrap();
+        assert_eq!(release.version, "1.0.3");
+        let mesh3d = release.asset("mesh3d").unwrap();
+        assert_eq!(mesh3d.version, "1.0.0");
+        assert!(mesh3d.url.ends_with("/mesh3d-1.0.0.peekrs"));
+        let web = release.asset("web").unwrap();
+        assert_eq!(web.version, "1.0.2");
+        assert!(release.asset("dxf").is_none());
+    }
+
+    #[test]
     fn rejects_non_official_assets() {
         let hash = "c".repeat(64);
         let bad = release_json(
@@ -1009,7 +1054,7 @@ mod tests {
             <a href="/Jonah-77/peekrs/releases/download/plugins-v1.1.0/SHA256SUMS.txt">sums</a>
             "#
         );
-        let release = parse_expanded_assets_html("plugins-v1.1.0", "1.1.0", &html).unwrap();
+        let release = parse_expanded_assets_html("plugins-v1.1.0", &html).unwrap();
         assert_eq!(release.version, "1.1.0");
         let fonts = release.asset("fonts").unwrap();
         assert_eq!(
@@ -1040,7 +1085,7 @@ mod tests {
             url: "https://github.com/Jonah-77/peekrs/releases/download/plugins-v2.0.0/new-format-2.0.0.peekrs".into(),
             digest: format!("sha256:{hash}"),
         }];
-        let release = resolve_release("plugins-v2.0.0", "2.0.0", plugins, &raw).unwrap();
+        let release = resolve_release("plugins-v2.0.0", plugins, &raw).unwrap();
         assert_eq!(release.plugins.len(), 2);
         assert_eq!(release.asset("new-format").unwrap().version, "2.0.0");
         assert!(release.asset("torrent").is_none());
