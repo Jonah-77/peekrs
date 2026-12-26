@@ -72,6 +72,47 @@ jobs:
           Get-Content -LiteralPath dist\plugins\SHA256SUMS.txt
           Get-Content -LiteralPath dist\plugins\plugins.json
 
+      - name: Validate catalog and packages
+        shell: pwsh
+        run: |
+          # The plugins-v* tag tracks the release set, not the version of every
+          # package inside it. Confirm each catalog entry has a package whose
+          # id and manifest version match its file name before publishing.
+          $catalog = Get-Content -LiteralPath dist\plugins\plugins.json -Raw | ConvertFrom-Json
+          $catalogIds = @($catalog.plugins | ForEach-Object { $_.id })
+          if ($catalogIds.Count -eq 0) { throw "plugin catalog is empty" }
+          if (@($catalogIds | Select-Object -Unique).Count -ne $catalogIds.Count) {
+            throw "plugin catalog contains duplicate ids"
+          }
+          $manifests = @{}
+          foreach ($manifestPath in Get-ChildItem plugins\*\package\manifest.txt -File) {
+            $manifest = @{}
+            foreach ($line in Get-Content -LiteralPath $manifestPath.FullName -Encoding UTF8) {
+              $trim = $line.Trim()
+              if (-not $trim -or $trim.StartsWith("#")) { continue }
+              $at = $trim.IndexOf("=")
+              if ($at -lt 1) { continue }
+              $manifest[$trim.Substring(0, $at).Trim().ToLowerInvariant()] = $trim.Substring($at + 1).Trim()
+            }
+            $id = $manifest["id"]
+            $version = $manifest["version"]
+            if (-not $id -or -not $version) { throw "manifest is missing id/version: $manifestPath" }
+            $package = Join-Path $PWD "dist\plugins\$id-$version.peekrs"
+            if (-not (Test-Path -LiteralPath $package)) {
+              throw "missing package for manifest $id v$version"
+            }
+            if ($catalogIds -notcontains $id) { throw "catalog is missing plugin $id" }
+            $manifests[$id] = $version
+          }
+          foreach ($id in $catalogIds) {
+            if (-not $manifests.ContainsKey($id)) { throw "catalog lists unknown plugin $id" }
+          }
+          $packages = @(Get-ChildItem dist\plugins\*.peekrs -File)
+          if ($packages.Count -ne $manifests.Count) {
+            throw "package count $($packages.Count) does not match manifest count $($manifests.Count)"
+          }
+          Write-Output "validated $($packages.Count) plugin packages against catalog"
+
       - name: Publish plugin GitHub Release
         shell: pwsh
         env:
