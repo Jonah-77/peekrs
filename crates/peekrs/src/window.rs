@@ -59,8 +59,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, SetCapture, SetFocus, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEINPUT, MOUSE_EVENT_FLAGS, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_A, VK_BACK, VK_C,
-    VK_CONTROL, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_F, VK_F11, VK_HOME, VK_LBUTTON, VK_LEFT,
-    VK_NEXT, VK_P, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_CONTROL, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LBUTTON, VK_LEFT, VK_NEXT,
+    VK_P, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW, SIIGBF_BIGGERSIZEOK,
@@ -115,8 +115,6 @@ pub const MSG_FIND_STEP: u32 = WM_APP + 7;
 pub const MSG_BRIDGE: u32 = WM_APP + 8;
 /// Open the previewed file in the system default application.
 pub const MSG_OPEN: u32 = WM_APP + 10;
-/// Toggle work-area maximize / restore, matching title-bar double-click.
-pub const MSG_MAXIMIZE: u32 = WM_APP + 11;
 /// A PDF full-text search finished; the matches wait in `PENDING_FIND`.
 pub const MSG_FIND_RESULT: u32 = WM_APP + 9;
 /// A detached preview window painted its first frame and can replace the
@@ -1133,9 +1131,9 @@ struct State {
     /// True once a detached window has taken focus after its first painted
     /// frame, so later renders don't re-activate it.
     detached_activated: bool,
-    /// Pre-maximize rectangle while the title bar's double-click or F11
-    /// maximize is active. Manual so the borderless popup covers the work area
-    /// exactly on every Windows 10/11 DPI without system-frame padding.
+    /// Pre-maximize rectangle while the title bar's double-click maximize is
+    /// active. Manual so the borderless popup covers the work area exactly on
+    /// every Windows 10/11 DPI without system-frame padding.
     maximized_rect: Option<RECT>,
     /// Set when the user double-clicks a maximized window back to normal, so
     /// present() does not immediately re-maximize it under WindowMode::Maximized.
@@ -1354,8 +1352,7 @@ fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
 }
 
 /// Toggle the preview between its pre-maximize rectangle and a borderless
-/// cover of the current monitor's work area. Shared by double-clicking the
-/// title bar and F11 so both paths behave and restore identically.
+/// cover of the current monitor's work area, driven by title-bar double-click.
 ///
 /// `SetWindowPos` must run without holding a `State` borrow: Windows posts
 /// `WM_SIZE` synchronously from inside it, and that handler needs `&mut State`
@@ -8175,8 +8172,6 @@ unsafe extern "system" fn wndproc(
                 hide();
             } else if key == VK_RETURN.0 {
                 with_state_mut(State::open_default);
-            } else if key == VK_F11.0 {
-                toggle_maximize();
             } else if key == VK_LEFT.0 {
                 // The preview only owns the arrow keys for a multi-selection.
                 // Once a single-file preview has focus (e.g. the user clicked
@@ -8378,10 +8373,6 @@ unsafe extern "system" fn wndproc(
         }
         MSG_OPEN => {
             with_state_mut(State::open_default);
-            LRESULT(0)
-        }
-        MSG_MAXIMIZE => {
-            toggle_maximize();
             LRESULT(0)
         }
         MSG_FIND_RESULT => {

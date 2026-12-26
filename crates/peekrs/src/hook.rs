@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F11, VK_LEFT, VK_MENU, VK_RETURN,
-    VK_RIGHT, VK_SHIFT,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -91,16 +91,16 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     }
 
                     // While the preview (or one of its plugin children) holds the
-                    // foreground, Enter opens the file in its default app and
-                    // F11 toggles maximize / restore, consistently for every
-                    // renderer. The find box keeps its Enter key above.
-                    if !find_active && (key == VK_RETURN.0 || key == VK_F11.0) && ours {
-                        let message = if key == VK_RETURN.0 {
-                            crate::window::MSG_OPEN
-                        } else {
-                            crate::window::MSG_MAXIMIZE
-                        };
-                        let _ = PostMessageW(Some(window), message, WPARAM(0), LPARAM(0));
+                    // foreground, Enter opens the file in its default app,
+                    // consistently for every renderer. The find box keeps its
+                    // Enter key above.
+                    if !find_active && key == VK_RETURN.0 && ours {
+                        let _ = PostMessageW(
+                            Some(window),
+                            crate::window::MSG_OPEN,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
                         return LRESULT(1);
                     }
 

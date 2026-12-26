@@ -3460,11 +3460,10 @@ unsafe fn draw_help(
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
     let preview_key = config::current().trigger.short();
-    let shortcuts: [(&str, &str); 8] = [
+    let shortcuts: [(&str, &str); 7] = [
         (preview_key, "打开 / 关闭预览"),
         ("Esc", "关闭预览或查找栏"),
         ("Enter", "用默认程序打开"),
-        ("F11", "最大化 / 还原预览"),
         ("← / →", "移动选择 / 多选切换"),
         ("Ctrl+Shift+P", "固定当前预览"),
         ("Ctrl+F", "在文本 / PDF 中查找"),
