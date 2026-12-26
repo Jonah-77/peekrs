@@ -117,7 +117,7 @@ pub fn run(
         ) {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                let _ = ready.send(Err(format!("无法创建 DXF 预览窗口（{error}）")));
+                let _ = ready.send(Err(format!("无法创建 CAD 图纸预览窗口（{error}）")));
                 return;
             }
         };

@@ -1780,7 +1780,7 @@ fn is_dashed(linetype: &str) -> bool {
         .any(|part| name.contains(part))
 }
 
-fn compute_bounds(prims: &[Prim]) -> [f64; 4] {
+pub(crate) fn compute_bounds(prims: &[Prim]) -> [f64; 4] {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;

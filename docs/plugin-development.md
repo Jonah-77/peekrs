@@ -303,7 +303,7 @@ unsafe { *result = PreviewResult::window(child_hwnd) };
 | `plugins/peekrs-plugin-fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 位图输出；网页字体内存解码后写临时文件交给 GDI |
 | `plugins/peekrs-plugin-ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 文本输出与拼图位图；ZIP / RAR 读取、MOBI 记录解析 |
 | `plugins/peekrs-plugin-torrent` | `.torrent` | 纯文本摘要卡片 |
-| `plugins/peekrs-plugin-dxf` | `.dxf` | 自建 Win32/GDI 子窗口、双缓冲绘制、缩放 / 平移 / 滚动条与 `release_window` 线程退出 |
+| `plugins/peekrs-plugin-dxf` | `.dxf .plt` | 自建 Win32/GDI 子窗口、双缓冲绘制、缩放 / 平移 / 滚动条与 `release_window` 线程退出 |
 | `plugins/peekrs-plugin-web` | 网页、SVG、CSV/TSV/PSV、音频、视频 | `HWND` 子窗口、WebView2 线程模型、`release_window`、`navigate`、预热 |
 
 更底层的 C ABI 布局、版本约定与每个回调的精确签名见 [plugin-abi.md](plugin-abi.md)。

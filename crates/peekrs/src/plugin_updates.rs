@@ -72,8 +72,8 @@ pub const OFFICIAL_PLUGINS: [OfficialPlugin; 5] = [
         id: "dxf",
         name: "CAD 图纸",
         bundled: false,
-        formats: ".dxf",
-        description: "原生二维 DXF 图纸预览：支持线、多段线、圆、圆弧、椭圆、样条、文字、块引用、填充与标注，可滚轮缩放、拖动平移。",
+        formats: ".dxf .plt",
+        description: "二维 CAD 图纸预览：支持 DXF 与 HP-GL/2 绘图仪 PLT，可滚轮缩放、拖动平移。",
     },
 ];
 
