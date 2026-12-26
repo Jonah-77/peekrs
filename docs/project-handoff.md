@@ -4,7 +4,7 @@
 
 - 仓库：<https://github.com/Jonah-77/peekrs>
 - 当前版本：1.0.0
-- 档案更新：2026-12-25
+- 档案更新：2026-12-26
 
 ## 1. 项目是什么
 
@@ -30,7 +30,7 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 
 ### 官方 `.peekrs` 插件
 
-插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包。插件按依赖、体积和常用程度分为两类：
+插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包；当前官方插件 Release 为 `plugins-v1.0.1`。插件按依赖、体积和常用程度分为两类：
 
 - 默认内置插件：`web`、`torrent`，随主程序和便携版一起提供，设置 →「插件」页只展示版本并随主程序更新；插件 Release 中的同名包用于离线重装或手动更新；
 - 可自选插件：`fonts`、`ebook`、`dxf`，不随主程序附带，可在设置 →「插件」页安装、更新、重新安装或卸载，也可下载 `.peekrs` 后按空格安装。
@@ -41,7 +41,7 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 | `web` | 默认内置 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热 |
 | `fonts` | 可自选 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张；WOFF 由插件解包，WOFF2 使用 `woff2-patched`；网页字体内存解码后写临时 SFNT 文件交给 GDI，绘制结束删除 |
 | `ebook` | 可自选 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书提取书名、目录与正文；漫画取前 8 页生成缩略图总览；MOBI / AZW3 只支持未压缩与 PalmDOC LZ77，遇到 DRM 或 HUFF/CDIC 会提示不支持，暂不支持 CHM |
-| `dxf` | 可自选 | `.dxf .plt` | 原生 Rust 解析 ASCII 与二进制二维 DXF（不引入第三方解析依赖），并解析 ASCII HP-GL/2 绘图仪 PLT（`PA / PU / PD / PR`、`PE` 编码折线、`AA / AR / AT / RT` 圆弧、`CI` 圆、矩形与填充、`BZ / BR` 贝塞尔、`LB` 文字、PCL/PJL 外包装跳过）；共用自建 Win32/GDI 子窗口绘制线、多段线（含 bulge）、圆、弧、椭圆、样条、文字 / 多行文字、块引用与阵列、DIMENSION 匿名块、实体填充与图案填充；滚轮按光标缩放、左键拖动平移、双击适应窗口、带滚动条；DXF 跳过 3D 实体与外部参照图片，PLT 跳过二进制 HP-GL/2 与多边形缓冲填充，并在底部状态栏提示；`release_window` 向预览线程投递关闭消息后立即返回 |
+| `dxf` | 可自选 | `.dxf .plt` | 原生 Rust 解析 ASCII 与二进制二维 DXF（不引入第三方解析依赖），并解析 ASCII HP-GL/2 绘图仪 PLT（`PA / PU / PD / PR`、`PE` 编码折线、`AA / AR / AT / RT` 圆弧、`CI` 圆、矩形与填充、`BZ / BR` 贝塞尔、`LB` 文字、PCL/PJL 外包装跳过）；共用自建 Win32/GDI 子窗口绘制线、多段线（含 bulge）、圆、弧、椭圆、样条、文字 / 多行文字、块引用与阵列、DIMENSION 匿名块、实体填充与图案填充；滚轮按光标缩放、左键拖动平移、双击适应窗口、带滚动条、状态栏按钮或 `R` 键旋转 90°；DXF 跳过 3D 实体与外部参照图片，PLT 跳过二进制 HP-GL/2 与多边形缓冲填充，并在底部状态栏提示；`release_window` 向预览线程投递关闭消息后立即返回 |
 
 插件列表与下载入口见根目录 [README](../README.md) 和 [plugins/README.md](../plugins/README.md)。
 
