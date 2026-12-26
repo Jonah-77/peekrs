@@ -1,0 +1,8 @@
+id=dxf
+name=CAD 图纸
+version=1.0.0
+author=Jonah-77
+license=MIT
+entry=peekrs_plugin_dxf.dll
+extensions=.dxf
+description=二维 DXF 图纸预览：支持线、多段线、圆、圆弧、椭圆、样条、文字、块引用、填充与标注，滚轮缩放、拖动平移。3D 实体与外参图片不显示。

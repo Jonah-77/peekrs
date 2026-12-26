@@ -1,0 +1,17 @@
+[package]
+name = "peekrs-plugin-dxf"
+description = "peekrs plugin: 2D DXF CAD drawing preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "peekrs_plugin_dxf"
+crate-type = ["cdylib"]
+
+[dependencies]
+peekrs-abi.workspace = true
+windows.workspace = true

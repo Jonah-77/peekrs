@@ -23,7 +23,7 @@ jobs:
             throw "plugin release tag $tag must look like plugins-vX.Y.Z"
           }
           $manifests = Get-ChildItem plugins\*\package\manifest.txt -File
-          if ($manifests.Count -ne 4) { throw "expected 4 official plugin manifests, got $($manifests.Count)" }
+          if ($manifests.Count -ne 5) { throw "expected 5 official plugin manifests, got $($manifests.Count)" }
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -43,12 +43,12 @@ jobs:
       - name: Build plugin packages
         shell: pwsh
         run: |
-          foreach ($name in @('peekrs-plugin-fonts', 'peekrs-plugin-ebook', 'peekrs-plugin-torrent', 'peekrs-plugin-web')) {
+          foreach ($name in @('peekrs-plugin-fonts', 'peekrs-plugin-ebook', 'peekrs-plugin-torrent', 'peekrs-plugin-web', 'peekrs-plugin-dxf')) {
             ./scripts/pack-plugin.ps1 -Name $name
             if ($LASTEXITCODE -ne 0) { throw "plugin packaging failed: $name" }
           }
           $assets = @(Get-ChildItem dist\plugins\*.peekrs -File)
-          if ($assets.Count -ne 4) { throw "expected 4 plugin packages, got $($assets.Count)" }
+          if ($assets.Count -ne 5) { throw "expected 5 plugin packages, got $($assets.Count)" }
 
       - name: Generate plugin checksums
         shell: pwsh
@@ -68,9 +68,9 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $version = $tag.Substring('plugins-v'.Length)
           $packages = @(Get-ChildItem dist\plugins\*.peekrs -File | ForEach-Object FullName)
-          if ($packages.Count -ne 4) { throw "expected 4 plugin packages, got $($packages.Count)" }
+          if ($packages.Count -ne 5) { throw "expected 5 plugin packages, got $($packages.Count)" }
           $assets = @($packages + (Join-Path $PWD 'dist\plugins\SHA256SUMS.txt'))
-          if ($assets.Count -ne 5) { throw "expected 4 plugin packages and checksums" }
+          if ($assets.Count -ne 6) { throw "expected 5 plugin packages and checksums" }
 
           $notes = Join-Path $PWD "docs\release-notes\$tag.md"
           $title = "peekrs plugins $version"

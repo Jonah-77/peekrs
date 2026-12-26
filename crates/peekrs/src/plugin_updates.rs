@@ -36,7 +36,7 @@ pub struct OfficialPlugin {
     pub description: &'static str,
 }
 
-pub const OFFICIAL_PLUGINS: [OfficialPlugin; 4] = [
+pub const OFFICIAL_PLUGINS: [OfficialPlugin; 5] = [
     OfficialPlugin {
         id: "torrent",
         name: "种子摘要",
@@ -64,6 +64,13 @@ pub const OFFICIAL_PLUGINS: [OfficialPlugin; 4] = [
         bundled: false,
         formats: ".epub .mobi .azw3 .fb2 .cbz .cbr",
         description: "电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页的缩略图总览。纯文字 EPUB / FB2 / 无 DRM 的 PalmDOC MOBI 可直接阅读。",
+    },
+    OfficialPlugin {
+        id: "dxf",
+        name: "CAD 图纸",
+        bundled: false,
+        formats: ".dxf",
+        description: "原生二维 DXF 图纸预览：支持线、多段线、圆、圆弧、椭圆、样条、文字、块引用、填充与标注，可滚轮缩放、拖动平移。",
     },
 ];
 

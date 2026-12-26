@@ -1919,9 +1919,7 @@ unsafe extern "system" fn office_wheel_hook_proc(
         // Do not scroll the sheet behind an open context menu.
         return LRESULT(1);
     }
-    if code >= 0
-        && (wparam.0 == WM_MOUSEWHEEL as usize || wparam.0 == WM_MOUSEHWHEEL as usize)
-        {
+    if code >= 0 && (wparam.0 == WM_MOUSEWHEEL as usize || wparam.0 == WM_MOUSEHWHEEL as usize) {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let container = container();
         let mut rect = RECT::default();
