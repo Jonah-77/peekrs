@@ -33,7 +33,7 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包。插件按依赖、体积和常用程度分为两类：
 
 - 默认内置插件：`web`、`torrent`，随主程序和便携版一起提供，设置 →「插件」页只展示版本并随主程序更新；插件 Release 中的同名包用于离线重装或手动更新；
-- 可自选插件：`fonts`、`ebook`，不随主程序附带，可在设置 →「插件」页安装、更新或重新安装，也可下载 `.peekrs` 后按空格安装。
+- 可自选插件：`fonts`、`ebook`、`dxf`，不随主程序附带，可在设置 →「插件」页安装、更新或重新安装，也可下载 `.peekrs` 后按空格安装。
 
 | 插件 | 分类 | 支持格式 | 说明 |
 | --- | --- | --- | --- |
@@ -41,6 +41,7 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 | `web` | 默认内置 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热 |
 | `fonts` | 可自选 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张；WOFF 由插件解包，WOFF2 使用 `woff2-patched`；网页字体内存解码后写临时 SFNT 文件交给 GDI，绘制结束删除 |
 | `ebook` | 可自选 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书提取书名、目录与正文；漫画取前 8 页生成缩略图总览；MOBI / AZW3 只支持未压缩与 PalmDOC LZ77，遇到 DRM 或 HUFF/CDIC 会提示不支持，暂不支持 CHM |
+| `dxf` | 可自选 | `.dxf` | 原生 Rust 解析 ASCII 与二进制二维 DXF（不引入第三方解析依赖），自建 Win32/GDI 子窗口绘制线、多段线（含 bulge）、圆、弧、椭圆、样条、文字 / 多行文字、块引用与阵列、DIMENSION 匿名块、实体填充与图案填充；滚轮按光标缩放、左键拖动平移、双击适应窗口、带滚动条；跳过 3D 实体与外部参照图片，并在底部状态栏提示；`release_window` 向预览线程投递关闭消息后立即返回 |
 
 插件列表与下载入口见根目录 [README](../README.md) 和 [plugins/README.md](../plugins/README.md)。
 
@@ -48,7 +49,7 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 
 - `odf` 插件：`.odt .ods .odp`；
 - `postscript` 插件：`.ps .eps`（需要 Ghostscript 或进程外方案）；
-- `cad` 插件：`.dxf .dwg .plt .cgm` 等（重依赖，适合独立进程）；
+- `cad` 后续：`.dwg` 等重依赖格式（DXF 已作为原生可选插件 `dxf` 落地；DWG 需要独立的转换 / 解析方案，适合独立进程）；
 - 电子书插件后续可补 CHM、HUFF/CDIC、XPS / DjVu；
 - 暂不计划：3D 模型、PE / ELF / 安装包 / ISO、DuckDB / Parquet / DICOM / HDF5 / Shapefile / HWP 等。
 
@@ -76,6 +77,7 @@ crates/peekrs/               主程序
 plugins/
   peekrs-plugin-fonts/       官方字体插件
   peekrs-plugin-ebook/       官方电子书与漫画插件
+  peekrs-plugin-dxf/         官方 CAD 图纸插件（二维 DXF）
   peekrs-plugin-torrent/     官方种子摘要插件
   peekrs-plugin-web/         官方 WebView2 插件
 templates/plugin-template/   第三方插件模板（独立 Cargo 工程）
@@ -109,6 +111,7 @@ $cargo = '<cargo-home>\bin\cargo.exe'
 ```powershell
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-fonts
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-ebook
+pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-dxf
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-torrent
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 ```
@@ -128,8 +131,8 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 1. 按需修改要更新的插件版本号（`Cargo.toml`、`package/manifest.txt`、`src/lib.rs` 中的 `VERSION`）；
 2. 同步更新根目录 README 与 `plugins/README.md` 中的下载链接；
 3. 写 `docs/release-notes/plugins-vX.Y.Z.md`；
-4. 提交并推送 `main`，创建并推送 `plugins-vX.Y.Z` 标签，`.github/workflows/plugins.yml` 会打包四个官方 `.peekrs`、生成 `SHA256SUMS.txt` 并创建单独的插件 Release；
-5. 发布后核对四个插件包、`SHA256SUMS.txt` 资产与 README 链接是否一致。
+4. 提交并推送 `main`，创建并推送 `plugins-vX.Y.Z` 标签，`.github/workflows/plugins.yml` 会打包五个官方 `.peekrs`、生成 `SHA256SUMS.txt` 并创建单独的插件 Release；
+5. 发布后核对五个插件包、`SHA256SUMS.txt` 资产与 README 链接是否一致。
 
 日常修复和功能直接提交到 `main`，不在日常提交中改版本号或打标签。
 

@@ -26,9 +26,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, LoadCursorW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
+    AdjustWindowRectEx, BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, LoadCursorW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
     ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
     WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE,
     WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
@@ -71,6 +71,11 @@ struct GalleryState {
     /// preview owner if that window is gone.
     restore: HWND,
     restore_on_destroy: bool,
+    /// Set when the user explicitly closes the gallery. `DestroyWindow`
+    /// deactivates the popup before `WM_DESTROY` arrives, so without this
+    /// flag `WM_ACTIVATE(WA_INACTIVE)` would clear `restore_on_destroy` and
+    /// the focus restoration would be skipped on every Esc / title-bar close.
+    closing: bool,
     /// Grab offset inside the scrollbar thumb while dragging it.
     drag_scroll: Option<i32>,
 }
@@ -194,6 +199,7 @@ pub fn open(owner: HWND, path: &Path) -> bool {
             owner,
             restore,
             restore_on_destroy: false,
+            closing: false,
             drag_scroll: None,
         });
         let raw = Box::into_raw(state);
@@ -408,6 +414,8 @@ fn focus_window(hwnd: HWND) {
             && target_thread != fg_thread
             && AttachThreadInput(current, target_thread, true).as_bool();
         let _ = SetForegroundWindow(hwnd);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetActiveWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         if attached_target {
             let _ = AttachThreadInput(current, target_thread, false);
@@ -768,18 +776,27 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize || wparam.0 == VK_SPACE.0 as usize => {
             state.restore_on_destroy = true;
+            state.closing = true;
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_CLOSE => {
             state.restore_on_destroy = true;
+            state.closing = true;
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+            // DestroyWindow itself deactivates the popup before it delivers
+            // WM_DESTROY; keep the explicit-close flag and let WM_DESTROY do
+            // the focus hand-off.
+            if state.closing {
+                return LRESULT(0);
+            }
             // Another window took focus (user clicked the preview or switched
             // apps): it already owns focus, so do not steal it back.
             state.restore_on_destroy = false;
+            state.closing = true;
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
@@ -788,7 +805,7 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let restore = state.restore;
             let owner = state.owner;
-            let should_restore = state.restore_on_destroy;
+            let should_restore = state.restore_on_destroy || state.closing;
             drop(Box::from_raw(raw));
             if should_restore {
                 let target = if !restore.0.is_null()

@@ -544,6 +544,14 @@ name = "peekrs-abi"
 version = "1.0.0"
 
 [[package]]
+name = "peekrs-plugin-dxf"
+version = "1.0.0"
+dependencies = [
+ "peekrs-abi",
+ "windows",
+]
+
+[[package]]
 name = "peekrs-plugin-ebook"
 version = "1.0.0"
 dependencies = [

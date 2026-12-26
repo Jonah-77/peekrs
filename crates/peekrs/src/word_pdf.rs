@@ -69,9 +69,7 @@ pub fn preview(path: &Path, index: usize) -> Option<Rendered> {
     if !is_word_path(path) {
         return None;
     }
-    let Some(cache) = cache_path(path) else {
-        return None;
-    };
+    let cache = cache_path(path)?;
     let usable = cache
         .metadata()
         .map(|meta| meta.is_file() && meta.len() > 4096)
