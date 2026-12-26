@@ -17,7 +17,7 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 - **图片与设计稿**：PNG / JPEG / GIF / BMP / WebP / TIFF / ICO、PSD 合成图、EMF / WMF 图元文件、PDF 兼容的 AI，以及通过系统 WIC 解码的 HEIC / AVIF / JPEG XL 和常见相机 RAW；支持滚轮缩放、左键框选区域、右键拖动平移、右键菜单复制图片 / 选区，以及透明背景棋盘格。
 - **文本与文档**：纯文本、代码（语法高亮，含 JSONL / NDJSON）、Markdown、RTF（显示正文）、`.eml` / `.msg` 邮件、SRT / VTT / ASS / SSA 字幕（整理为时间轴）；支持左键选中复制、右键菜单复制 / 全选和文内 `Ctrl+F` 查找。
 - **表格与媒体**：CSV / TSV / PSV 表格视图；HTML / SVG、音频、视频通过 WebView2 插件渲染和播放。
-- **插件体系**：主程序只保留高频低依赖能力，其余格式按需装官方插件：`fonts`（TTF / OTF / TTC / OTC / WOFF / WOFF2 字体样张）、`ebook`（EPUB / FB2 / MOBI / AZW3 正文、CBZ / CBR 漫画缩略图总览）、`dxf`（二维 DXF 图纸）、`torrent`（种子摘要）、`web`（网页 / 表格 / SVG / 音视频）。插件包后缀 `.peekrs`；可在设置 →「插件」中查看版本、安装、更新或卸载官方插件，也可以把 `.peekrs` 放进资源管理器按空格确认安装；附带模板与《插件开发指南》。
+- **插件体系**：主程序只保留高频低依赖能力，其余格式按需装官方插件：`fonts`（TTF / OTF / TTC / OTC / WOFF / WOFF2 字体样张）、`ebook`（EPUB / FB2 / MOBI / AZW3 正文、CBZ / CBR 漫画缩略图总览）、`dxf`（二维 DXF 与 HP-GL/2 PLT 图纸）、`torrent`（种子摘要）、`web`（网页 / 表格 / SVG / 音视频）。插件包后缀 `.peekrs`；可在设置 →「插件」中查看版本、安装、更新或卸载官方插件，也可以把 `.peekrs` 放进资源管理器按空格确认安装；附带模板与《插件开发指南》。
 - **设置与系统集成**：托盘设置页可调预览键、方向键跟随、切换窗口时保持打开、图片缩放上限、预览窗口大小、外观模式、开机自启、Office 预热，并管理官方插件；支持高 DPI、深浅色主题、启动提示、单实例和检查更新（只提示 / 下载到桌面，不自动安装）。
 
 ## 官方插件
@@ -43,7 +43,7 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 | --- | --- | --- | --- | --- |
 | 字体预览 `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持单字体、字体合集与网页字体 | [plugins/peekrs-plugin-fonts](plugins/peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/fonts-1.0.0.peekrs) |
 | 电子书与漫画 `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览 | [plugins/peekrs-plugin-ebook](plugins/peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/ebook-1.0.0.peekrs) |
-| CAD 图纸 `dxf` | `.dxf` | 原生二维 DXF 预览：线、多段线、圆、弧、椭圆、样条、文字、块引用、填充与标注；支持滚轮缩放、拖动平移与双击适应窗口 | [plugins/peekrs-plugin-dxf](plugins/peekrs-plugin-dxf) | [dxf-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/dxf-1.0.0.peekrs) |
+| CAD 图纸 `dxf` | `.dxf .plt` | DXF 与 HP-GL/2 绘图仪 PLT 二维预览：线、多段线、编码折线、圆、弧、椭圆、样条、文字、块引用、填充与标注；支持滚轮缩放、拖动平移与双击适应窗口 | [plugins/peekrs-plugin-dxf](plugins/peekrs-plugin-dxf) | [dxf-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.0/dxf-1.0.0.peekrs) |
 
 所有官方插件源码都在 [`plugins/`](plugins) 下，说明见 [plugins/README.md](plugins/README.md)；制作第三方插件请从 [templates/plugin-template](templates/plugin-template) 开始。
 
@@ -80,7 +80,7 @@ crates/peekrs-abi              插件 ABI：PreviewRequest / PreviewResult / Plu
 crates/peekrs                  主程序：热键、单实例、预览窗、内置渲染、插件加载、.peekrs 安装包
 plugins/peekrs-plugin-fonts    官方字体插件（TTF/OTF/TTC/OTC/WOFF/WOFF2）
 plugins/peekrs-plugin-ebook    官方电子书与漫画插件（EPUB/FB2/MOBI/AZW3/CBZ/CBR）
-plugins/peekrs-plugin-dxf      官方 CAD 图纸插件（二维 DXF）
+plugins/peekrs-plugin-dxf      官方 CAD 图纸插件（二维 DXF / HP-GL/2 PLT）
 plugins/peekrs-plugin-torrent  官方种子文件摘要插件
 plugins/peekrs-plugin-web      官方 WebView2 插件（网页 / 表格 / SVG / 音频 / 视频）
 templates/plugin-template      第三方插件起步模板（含 manifest.txt 与最小 lib.rs）
@@ -122,7 +122,7 @@ plugins/README.md               官方插件列表与下载入口
 - 图片解码有像素与内存上限，PDF 单页有最大边长限制；超出时显示原因而不是硬解。
 - 音视频和网页依赖 WebView2 运行时，播放格式取决于 WebView2 内置解码器。
 - 字体样张和电子书 / 漫画由官方 `.peekrs` 插件提供，不安装时对应文件只显示无法预览；电子书插件不支持带 DRM 或 HUFF/CDIC 压缩的 MOBI / AZW3，暂不支持 CHM；漫画插件只显示前 8 页的缩略图总览，不提供翻页阅读。
-- DXF 图纸由官方 `dxf` 可选插件提供，支持 ASCII 与二进制二维 DXF；暂不渲染 3D 实体（如 3DSOLID、REGION、MESH）、外部参照图片与部分复杂标注，遇到时会跳过并在底部状态栏提示；DWG 暂不支持。
+- CAD 图纸由官方 `dxf` 可选插件提供，支持 ASCII / 二进制二维 DXF，以及 ASCII HP-GL/2 绘图仪 PLT（含 `PE` 编码折线、圆弧、圆、矩形、文字与常用填充）；暂不渲染 3D 实体（如 3DSOLID、REGION、MESH）、外部参照图片与部分复杂标注，PLT 暂不支持二进制 HP-GL/2 与多边形缓冲填充，遇到时会跳过并在底部状态栏提示；DWG 暂不支持。
 - 插件更新和卸载时 Windows 会锁定已加载的 DLL：在设置 →「插件」中更新或重新安装会保存到待更新目录，卸载会写入待移除标记，二者都在重启 peekrs 时自动生效；手动覆盖安装前需要先退出 peekrs。
 
 ## 插件与许可

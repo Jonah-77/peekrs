@@ -1,10 +1,12 @@
-//! peekrs DXF plugin: a native 2D CAD drawing viewer.
+//! peekrs CAD plugin: a native 2D DXF / HP-GL/2 PLT drawing viewer.
 //!
-//! The parser lives in `parse.rs` and the GDI child window in `view.rs`. The
-//! preview thread owns the window and its message loop; `release_window` only
-//! posts a close message and returns, as required by the plugin ABI.
+//! The parsers live in `parse.rs` and `plt.rs`; the shared GDI child window
+//! lives in `view.rs`. The preview thread owns the window and its message
+//! loop; `release_window` only posts a close message and returns, as required
+//! by the plugin ABI.
 
 mod parse;
+mod plt;
 mod view;
 
 use std::ffi::c_void;
@@ -51,17 +53,27 @@ unsafe extern "C" fn render(
         rc::OK
     };
 
+    let is_plt = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("plt"));
+    let kind = if is_plt { "PLT" } else { "DXF" };
+
     if request.parent_hwnd == 0 {
-        return fail("当前环境不支持 DXF 图纸窗口预览".into(), result);
+        return fail(format!("当前环境不支持 {kind} 图纸窗口预览"), result);
     }
 
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) => return fail(format!("无法读取 DXF 文件：{error}"), result),
+        Err(error) => return fail(format!("无法读取 {kind} 文件：{error}"), result),
     };
-    let parsed = match parse::parse_dxf(&bytes) {
+    let parsed = match if is_plt {
+        plt::parse_plt(&bytes)
+    } else {
+        parse::parse_dxf(&bytes)
+    } {
         Ok(parsed) => parsed,
-        Err(error) => return fail(format!("无法预览这张 DXF 图纸：{error}"), result),
+        Err(error) => return fail(format!("无法预览这张 {kind} 图纸：{error}"), result),
     };
     log(&format!(
         "render {} prims={} bounds={:?} warnings={:?}",
@@ -124,7 +136,7 @@ unsafe impl Send for Table {}
 
 static NAME: &[u8] = b"dxf\0";
 static VERSION: &[u8] = b"1.0.0\0";
-static EXTENSIONS: &[u8] = b";.dxf\0";
+static EXTENSIONS: &[u8] = b";.dxf;.plt\0";
 static TABLE: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
 
 fn table() -> &'static Table {
@@ -151,11 +163,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claims_dxf_extension() {
+    fn claims_dxf_and_plt_extensions() {
         let table = &table().0;
         assert!(table.is_compatible());
         assert!(table.claims(".dxf"));
         assert!(table.claims(".DXF"));
+        assert!(table.claims(".plt"));
+        assert!(table.claims(".PLT"));
         assert!(!table.claims(".dwg"));
     }
 }
