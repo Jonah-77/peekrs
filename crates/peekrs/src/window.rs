@@ -2418,6 +2418,23 @@ pub fn hwnd() -> HWND {
     with_state(|state| state.hwnd).unwrap_or_default()
 }
 
+/// Closes the resident window so a freshly spawned `--restart` process can
+/// take over after plugin updates or uninstalls that require unloading a DLL.
+pub(crate) fn request_restart_exit() {
+    let main = hwnd();
+    if main.0.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(
+            Some(main),
+            WM_COMMAND,
+            WPARAM(crate::tray::ID_QUIT),
+            LPARAM(0),
+        );
+    }
+}
+
 /// Loads a freshly installed plugin directory into the running host. Used by
 /// the settings page after an optional plugin finishes installing.
 pub(crate) fn load_installed_plugin(directory: &Path) -> Result<usize, String> {

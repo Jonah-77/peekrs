@@ -92,11 +92,24 @@ pub fn run() -> Result<(), String> {
         return run_detached(&arguments);
     }
 
-    let takeover = arguments
+    let restart = arguments
         .first()
-        .map(|argument| argument == "--take-residency")
+        .map(|argument| argument == "--restart")
         .unwrap_or(false);
-    let Some(_guard) = SingleInstance::acquire(takeover) else {
+    let takeover = restart
+        || arguments
+            .first()
+            .map(|argument| argument == "--take-residency")
+            .unwrap_or(false);
+    let wait_limit = if restart {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_secs(5)
+    };
+    let Some(_guard) = SingleInstance::acquire(takeover, wait_limit) else {
+        if restart {
+            fail("无法重启 peekrs：旧进程未及时退出，请手动退出后重新打开。");
+        }
         // Already running: a second copy would fight over the space bar.
         return Ok(());
     };
@@ -112,7 +125,11 @@ pub fn run() -> Result<(), String> {
     let host = Host::load();
     window::init(host, false)?;
     hook::install();
-    if !takeover {
+    if restart {
+        // Return the user to the plugin page after an automatic restart so
+        // update and uninstall results stay visible.
+        crate::settings::open_plugins();
+    } else if !takeover {
         // A resident background app gives no visible sign that it started; a
         // short corner toast says so without stealing focus from the window.
         crate::toast::show_startup();
@@ -123,7 +140,7 @@ pub fn run() -> Result<(), String> {
     // multi-file selection: the arrows walk them.
     let paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
-        .filter(|argument| argument != "--take-residency")
+        .filter(|argument| argument != "--take-residency" && argument != "--restart")
         .map(PathBuf::from)
         .collect();
     if !paths.is_empty() {
@@ -167,7 +184,7 @@ pub fn fail(message: &str) {
 struct SingleInstance;
 
 impl SingleInstance {
-    fn acquire(wait: bool) -> Option<SingleInstance> {
+    fn acquire(wait: bool, wait_limit: Duration) -> Option<SingleInstance> {
         let name: Vec<u16> = MUTEX_NAME
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -185,11 +202,11 @@ impl SingleInstance {
 
             // Another resident still owns the slot. Drop our duplicate handle
             // and, when spawned as the replacement, retry briefly until the
-            // pinning process releases it.
+            // old process releases it.
             unsafe {
                 let _ = CloseHandle(handle);
             }
-            if !wait || started.elapsed() >= Duration::from_secs(5) {
+            if !wait || started.elapsed() >= wait_limit {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(25));
