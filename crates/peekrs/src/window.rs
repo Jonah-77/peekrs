@@ -3568,6 +3568,7 @@ impl State {
         let mut popup: Option<String> = None;
         let (summary, result) = match outcome {
             Ok((summary, dll)) => {
+                crate::plugin_updates::cancel_pending_uninstall(&summary.manifest.id);
                 let directory = dll
                     .parent()
                     .map(Path::to_path_buf)
