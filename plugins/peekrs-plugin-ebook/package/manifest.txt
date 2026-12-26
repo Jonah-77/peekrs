@@ -1,4 +1,5 @@
 id=ebook
+catalog_order=4
 name=电子书与漫画
 version=1.0.0
 author=Jonah-77

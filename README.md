@@ -94,14 +94,14 @@ docs/project-handoff.md         项目交接档案（供后续维护者接手使
 plugins/README.md               官方插件列表与下载入口
 .github/workflows/ci.yml        提交检查（格式、clippy、测试与打包校验）
 .github/workflows/release.yml   主程序发布（v* 标签：便携版 + 安装包）
-.github/workflows/plugins.yml   插件发布（plugins-v* 标签：五个官方 .peekrs 插件包 + SHA256SUMS.txt）
+.github/workflows/plugins.yml   插件发布（plugins-v* 标签：自动打包 plugins/ 下全部官方插件 + plugins.json 目录 + SHA256SUMS.txt）
 ```
 
 主程序按职责拆分模块：`app`（进程与消息循环）、`hook`（键盘钩子）、`selection`（Shell 与第三方文件管理器取选中项）、`host`（插件加载分发）、`plugin_package`（`.peekrs` 读取与安装）、`plugin_updates`（官方插件目录、下载校验与待更新替换）、`render`（内置渲染分派）、`pdf`、`office` / `office_host`、`archive`、`highlight`、`markdown`、`mail`、`rtf`、`subtitle`、`metafile`、`wic`、`window`（预览窗与后台渲染）、`settings`、`paint`、`config`、`theme`、`tray`、`toast`、`update`。
 
 ### 插件包与开发文档
 
-在设置 →「插件」页可直接检查官方插件更新、安装可自选插件或重新安装已装插件；下载前只接受官方 `plugins-v*` Release 地址，并校验 SHA-256、清单、id、版本、ABI 与目录结构。也可在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，手动覆盖已安装插件前需要退出 peekrs。官方插件包通过单独的插件 Release 发布，资产附带 `SHA256SUMS.txt`，下载入口见上表与 [plugins/README.md](plugins/README.md)。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
+在设置 →「插件」页可直接检查官方插件更新、安装可自选插件或重新安装已装插件；插件列表和总数由官方插件 Release 附带的 `plugins.json` 目录动态生成，仓库新增插件无需更新主程序，插件较多时页面可滚轮或拖动滚动条浏览。下载前只接受官方 `plugins-v*` Release 地址，并校验 SHA-256、清单、id、版本、ABI 与目录结构。也可在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，手动覆盖已安装插件前需要退出 peekrs。官方插件包通过单独的插件 Release 发布，资产附带 `plugins.json` 与 `SHA256SUMS.txt`，下载入口见上表与 [plugins/README.md](plugins/README.md)。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
 
 新接手的维护者请先读 [docs/project-handoff.md](docs/project-handoff.md)。
 
@@ -110,7 +110,7 @@ plugins/README.md               官方插件列表与下载入口
 - 版本号只在**发版时**变更；日常修复、功能和重构直接提交到 `main`，不递增版本号、不打 tag、不创建 GitHub Release。
 - 当前版本基线为 `1.0.0`。
 - 主程序发版：更新 `Cargo.toml` 版本与 `Cargo.lock` → 按需写 `docs/release-notes/vX.Y.Z.md` → 提交 → 创建并推送 `vX.Y.Z` 标签，由 `.github/workflows/release.yml` 构建便携版和安装包并创建 Release；主程序 Release 只放这两个安装包。
-- 插件发版：按需修改插件版本号 → 更新 README 与 `plugins/README.md` 中的下载链接 → 写 `docs/release-notes/plugins-vX.Y.Z.md` → 提交 → 创建并推送 `plugins-vX.Y.Z` 标签，由 `.github/workflows/plugins.yml` 打包五个官方 `.peekrs` 并创建单独的插件 Release。
+- 插件发版：按需修改插件版本号 → 更新 README 与 `plugins/README.md` 中的下载链接 → 写 `docs/release-notes/plugins-vX.Y.Z.md` → 提交 → 创建并推送 `plugins-vX.Y.Z` 标签，由 `.github/workflows/plugins.yml` 自动发现 `plugins/*/package/manifest.txt`、打包全部官方 `.peekrs`、生成 `plugins.json` 目录与校验和，并创建单独的插件 Release。
 - 发布标签必须与 `Cargo.toml` 中的主程序版本一致，流水线会校验。
 - 历史 `0.29.x` 开发记录已清理，不再作为版本号延续。
 

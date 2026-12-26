@@ -1,4 +1,6 @@
 id=torrent
+bundled=true
+catalog_order=1
 name=种子摘要
 version=1.0.0
 author=Jonah-77

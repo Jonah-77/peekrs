@@ -318,6 +318,15 @@ pub(crate) fn github_web_get(path_text: &str) -> Result<String, String> {
     https_get_with_accept("github.com", path_text, "text/html")
 }
 
+/// Reads a small text asset hosted on an official GitHub release.
+pub(crate) fn github_asset_get(url: &str) -> Result<String, String> {
+    let (host, path_text) = split_https(url)?;
+    if host != "github.com" {
+        return Err(format!("资源地址不是 GitHub：{url}"));
+    }
+    https_get_with_accept(host, path_text, "application/octet-stream")
+}
+
 /// Downloads an already-vetted official URL to `dest`.
 pub(crate) fn download_url_to(url: &str, dest: &Path) -> Result<(), String> {
     DOWNLOAD_RECEIVED.store(0, Ordering::Relaxed);

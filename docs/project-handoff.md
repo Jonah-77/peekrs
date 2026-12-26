@@ -83,6 +83,7 @@ plugins/
 templates/plugin-template/   第三方插件模板（独立 Cargo 工程）
 scripts/package.ps1          便携 zip 与安装包
 scripts/pack-plugin.ps1      把插件目录打成 .peekrs
+scripts/build-plugin-catalog.ps1 从 plugins/*/package/manifest.txt 生成 plugins.json
 installer/peekrs.iss         Inno Setup 脚本
 docs/plugin-development.md   插件开发指南
 docs/plugin-abi.md           插件 ABI 字段说明
@@ -131,8 +132,8 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 1. 按需修改要更新的插件版本号（`Cargo.toml`、`package/manifest.txt`、`src/lib.rs` 中的 `VERSION`）；
 2. 同步更新根目录 README 与 `plugins/README.md` 中的下载链接；
 3. 写 `docs/release-notes/plugins-vX.Y.Z.md`；
-4. 提交并推送 `main`，创建并推送 `plugins-vX.Y.Z` 标签，`.github/workflows/plugins.yml` 会打包五个官方 `.peekrs`、生成 `SHA256SUMS.txt` 并创建单独的插件 Release；
-5. 发布后核对五个插件包、`SHA256SUMS.txt` 资产与 README 链接是否一致。
+4. 提交并推送 `main`，创建并推送 `plugins-vX.Y.Z` 标签，`.github/workflows/plugins.yml` 会自动发现 `plugins/*/package/manifest.txt`、打包全部官方 `.peekrs`、调用 `scripts/build-plugin-catalog.ps1` 生成 `plugins.json` 目录与 `SHA256SUMS.txt` 并创建单独的插件 Release；
+5. 发布后核对所有插件包、`plugins.json`、`SHA256SUMS.txt` 资产与 README 链接是否一致。官方插件的 `package/manifest.txt` 支持 `bundled=true`（随主程序内置）与 `catalog_order=N`（设置页排序）两个目录字段；新增插件只需放入 `plugins/` 并推插件标签，设置页会自动读取新数量。
 
 日常修复和功能直接提交到 `main`，不在日常提交中改版本号或打标签。
 
@@ -180,7 +181,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 - `manifest.txt`（UTF-8，`key=value`，`#` 注释）：`id`、`name`、`version`、`author`、`license`、`entry`、`extensions`、`description`；`id` 只允许小写字母、数字、`-`、`_`，最长 40；
 - 安装位置：`%LOCALAPPDATA%\peekrs\plugins\<id>\`。先解压到临时目录再整体移动；目标目录已有插件且 DLL 被占用时提示先退出 peekrs；
 - 安装成功会弹出提示框并立即调用 `Host::load_installed` 加载；已安装同一 `id` 时卡片显示「已安装」；
-- 设置 →「插件」页只读取官方仓库的 `plugins-v*` Release：优先使用 GitHub API 返回的资产 `sha256:` digest，API 限流或不可用时回退解析 Releases 网页与 `expanded_assets` 页面里的版本、资产链接和 digest；下载后按 digest 校验，再检查 manifest id、版本、目录结构与 ABI；首次安装立即加载，更新或重新安装写入 `.pending\<id>.peekrs` 与 `.pending\<id>.sha256`，下次启动在 `Host::load` 前替换。插件发布流水线同时生成 `SHA256SUMS.txt` 供手动核对；
+- 设置 →「插件」页只读取官方仓库的 `plugins-v*` Release：优先使用 GitHub API 返回的资产 `sha256:` digest，API 限流或不可用时回退解析 Releases 网页与 `expanded_assets` 页面里的版本、资产链接和 digest；插件显示信息、内置分类与数量从 Release 资产 `plugins.json` 动态读取（离线或缺失时回退内置静态表）。页面列表区域可滚动：滚轮、PageUp / PageDown / Home / End 和可拖动滚动条；插件卡片按可视区域裁剪命中。<br>下载后按 digest 校验，再检查 manifest id、版本、目录结构与 ABI；首次安装立即加载，更新或重新安装写入 `.pending\<id>.peekrs` 与 `.pending\<id>.sha256`，下次启动在 `Host::load` 前替换。插件发布流水线同时生成 `plugins.json` 与 `SHA256SUMS.txt` 供自动目录和手动核对；
 - ABI 细节见 `docs/plugin-abi.md` 和 `docs/plugin-development.md`；
 - 插件选择 `<exe目录>\plugins\` 优先于 `%LOCALAPPDATA%\peekrs\plugins\`，排在前面的插件先匹配扩展名。
 

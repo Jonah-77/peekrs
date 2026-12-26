@@ -36,6 +36,9 @@ pub struct OfficialPlugin {
     pub description: &'static str,
 }
 
+/// Offline fallback used before the catalog has been fetched, or when a
+/// release was published without `plugins.json`. The live list shown in the
+/// settings page comes from the plugin release catalog.
 pub const OFFICIAL_PLUGINS: [OfficialPlugin; 5] = [
     OfficialPlugin {
         id: "torrent",
@@ -78,6 +81,174 @@ pub fn official_plugin(id: &str) -> Option<&'static OfficialPlugin> {
     OFFICIAL_PLUGINS.iter().find(|plugin| plugin.id == id)
 }
 
+/// Owned plugin metadata shown in the settings page. It is filled from the
+/// release catalog so adding a plugin to the repository does not require a
+/// main-program update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub bundled: bool,
+    pub formats: String,
+    pub description: String,
+}
+
+pub fn fallback_plugins() -> Vec<PluginInfo> {
+    OFFICIAL_PLUGINS
+        .iter()
+        .map(|plugin| PluginInfo {
+            id: plugin.id.to_string(),
+            name: plugin.name.to_string(),
+            bundled: plugin.bundled,
+            formats: plugin.formats.to_string(),
+            description: plugin.description.to_string(),
+        })
+        .collect()
+}
+
+fn is_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+}
+
+fn parse_catalog(text: &str) -> Result<Vec<PluginInfo>, String> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|error| format!("解析插件目录失败：{error}"))?;
+    let list = value
+        .get("plugins")
+        .and_then(Value::as_array)
+        .ok_or("插件目录缺少 plugins 列表")?;
+    let mut plugins: Vec<PluginInfo> = Vec::new();
+    for item in list {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if !is_plugin_id(id) || plugins.iter().any(|plugin| plugin.id == id) {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id);
+        let formats = item
+            .get("formats")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let clipped =
+            |text: &str, max: usize| -> String { text.chars().take(max).collect::<String>() };
+        plugins.push(PluginInfo {
+            id: id.to_string(),
+            name: clipped(name, 60),
+            bundled: item
+                .get("bundled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            formats: clipped(formats, 240),
+            description: clipped(description, 400),
+        });
+    }
+    if plugins.is_empty() {
+        return Err("插件目录里没有有效插件".into());
+    }
+    Ok(plugins)
+}
+
+fn catalog_url(tag: &str) -> String {
+    format!("{DOWNLOAD_PREFIX}{tag}/plugins.json")
+}
+
+fn fetch_catalog(url: &str, tag: &str) -> Result<Vec<PluginInfo>, String> {
+    if url != catalog_url(tag) {
+        return Err("插件目录地址不是官方 Release".into());
+    }
+    let text = crate::update::github_asset_get(url)?;
+    parse_catalog(&text)
+}
+
+fn load_catalog(url: Option<&str>, tag: &str) -> Vec<PluginInfo> {
+    let Some(url) = url else {
+        return fallback_plugins();
+    };
+    match fetch_catalog(url, tag) {
+        Ok(plugins) => {
+            crate::log::write(&format!(
+                "plugin: catalog loaded from {tag} ({} plugins)",
+                plugins.len()
+            ));
+            plugins
+        }
+        Err(error) => {
+            crate::log::write(&format!(
+                "plugin: catalog fetch failed ({error}), using built-in fallback"
+            ));
+            fallback_plugins()
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RawAsset {
+    name: String,
+    url: String,
+    digest: String,
+}
+
+fn resolve_release(
+    tag: &str,
+    version: &str,
+    plugins: Vec<PluginInfo>,
+    raw_assets: &[RawAsset],
+) -> Result<OfficialRelease, String> {
+    let mut assets = Vec::new();
+    for plugin in &plugins {
+        let expected_name = format!("{}-{version}.peekrs", plugin.id);
+        let Some(raw) = raw_assets.iter().find(|asset| asset.name == expected_name) else {
+            continue;
+        };
+        if assets.iter().any(|item: &PluginAsset| item.id == plugin.id) {
+            continue;
+        }
+        let Some(hash) = raw
+            .digest
+            .strip_prefix("sha256:")
+            .filter(|hash| is_hex_digest(hash))
+        else {
+            continue;
+        };
+        if !is_official_asset_url(&raw.url, &plugin.id, version) {
+            continue;
+        }
+        if !raw.url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/")) {
+            continue;
+        }
+        assets.push(PluginAsset {
+            id: plugin.id.clone(),
+            version: version.to_string(),
+            url: raw.url.clone(),
+            digest: format!("sha256:{}", hash.to_ascii_lowercase()),
+        });
+    }
+    if assets.is_empty() {
+        return Err(format!("插件发布 {tag} 里没有可用的官方插件包"));
+    }
+    Ok(OfficialRelease {
+        version: version.to_string(),
+        plugins,
+        assets,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginAsset {
     pub id: String,
@@ -90,6 +261,7 @@ pub struct PluginAsset {
 #[derive(Clone, Debug)]
 pub struct OfficialRelease {
     pub version: String,
+    pub plugins: Vec<PluginInfo>,
     pub assets: Vec<PluginAsset>,
 }
 
@@ -129,13 +301,28 @@ fn latest_release_page() -> Result<OfficialRelease, String> {
 }
 
 pub fn installed_versions() -> HashMap<String, String> {
-    OFFICIAL_PLUGINS
-        .iter()
-        .filter_map(|plugin| {
-            plugin_package::installed_manifest(plugin.id)
-                .map(|manifest| (plugin.id.to_string(), manifest.version))
-        })
-        .collect()
+    let mut versions = HashMap::new();
+    let Ok(entries) = fs::read_dir(plugin_package::install_root()) else {
+        return versions;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !is_plugin_id(&id) {
+            continue;
+        }
+        if let Some(manifest) = plugin_package::installed_manifest(&id) {
+            versions.insert(id, manifest.version);
+        }
+    }
+    versions
 }
 
 pub fn pending_versions() -> HashMap<String, String> {
@@ -155,10 +342,7 @@ pub fn pending_versions() -> HashMap<String, String> {
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        let Some(plugin) = official_plugin(id) else {
-            continue;
-        };
-        if plugin.bundled {
+        if !is_plugin_id(id) || official_plugin(id).is_some_and(|plugin| plugin.bundled) {
             continue;
         }
         if let Ok(summary) = plugin_package::inspect(&path) {
@@ -178,11 +362,14 @@ pub enum InstallResult {
 
 /// Downloads, verifies and installs one official plugin package.
 pub fn download_and_install(
-    id: &str,
+    plugin: &PluginInfo,
     asset: &PluginAsset,
     already_installed: bool,
 ) -> Result<InstallResult, String> {
-    let plugin = official_plugin(id).ok_or_else(|| format!("不是官方插件：{id}"))?;
+    let id = plugin.id.as_str();
+    if !is_plugin_id(id) {
+        return Err(format!("插件 id 无效：{id}"));
+    }
     if plugin.bundled {
         return Err(format!("「{}」随主程序内置，不需要单独安装", plugin.name));
     }
@@ -337,14 +524,8 @@ pub fn apply_pending_updates() -> usize {
         else {
             continue;
         };
-        let Some(plugin) = official_plugin(&id) else {
+        if !is_plugin_id(&id) || official_plugin(&id).is_some_and(|plugin| plugin.bundled) {
             crate::log::write(&format!("plugin: ignoring unknown pending package {id}"));
-            continue;
-        };
-        if plugin.bundled {
-            crate::log::write(&format!(
-                "plugin: ignoring pending package for bundled plugin {id}"
-            ));
             continue;
         }
         let hash_file = pending.join(format!("{id}.sha256"));
@@ -428,51 +609,34 @@ fn parse_release_list(body: &str) -> Result<OfficialRelease, String> {
         return Err("还没有找到官方插件发布".into());
     };
     let tag = format!("plugins-v{version}");
-    let mut assets = Vec::new();
+    let mut raw_assets = Vec::new();
+    let mut catalog: Option<String> = None;
     if let Some(list) = release.get("assets").and_then(Value::as_array) {
         for asset in list {
             let Some(name) = asset.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(plugin) = OFFICIAL_PLUGINS.iter().find(|plugin| {
-                name == format!("{}-{version}.peekrs", plugin.id)
-                    || (name.starts_with(&format!("{}-", plugin.id)) && name.ends_with(".peekrs"))
-            }) else {
-                continue;
-            };
-            if assets.iter().any(|item: &PluginAsset| item.id == plugin.id) {
-                continue;
-            }
             let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else {
                 continue;
             };
+            if name == "plugins.json" {
+                if url == catalog_url(&tag) {
+                    catalog = Some(url.to_string());
+                }
+                continue;
+            }
             let Some(digest) = asset.get("digest").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(hash) = digest
-                .strip_prefix("sha256:")
-                .filter(|hash| is_hex_digest(hash))
-            else {
-                continue;
-            };
-            if !is_official_asset_url(url, plugin.id, &version) {
-                continue;
-            }
-            if !url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/")) {
-                continue;
-            }
-            assets.push(PluginAsset {
-                id: plugin.id.to_string(),
-                version: version.clone(),
+            raw_assets.push(RawAsset {
+                name: name.to_string(),
                 url: url.to_string(),
-                digest: format!("sha256:{}", hash.to_ascii_lowercase()),
+                digest: digest.to_string(),
             });
         }
     }
-    if assets.is_empty() {
-        return Err(format!("插件发布 {tag} 里没有可用的官方插件包"));
-    }
-    Ok(OfficialRelease { version, assets })
+    let plugins = load_catalog(catalog.as_deref(), &tag);
+    resolve_release(&tag, &version, plugins, &raw_assets)
 }
 
 fn parse_latest_tag_from_page(page: &str) -> Option<String> {
@@ -502,7 +666,8 @@ fn parse_expanded_assets_html(
         .match_indices(ASSET_PATH_MARKER)
         .map(|(index, _)| index)
         .collect();
-    let mut assets: Vec<PluginAsset> = Vec::new();
+    let mut raw_assets: Vec<RawAsset> = Vec::new();
+    let mut catalog: Option<String> = None;
     for (index, position) in positions.iter().enumerate() {
         let end = positions.get(index + 1).copied().unwrap_or(html.len());
         let segment = &html[*position..end];
@@ -517,13 +682,14 @@ fn parse_expanded_assets_html(
         if url_tag != tag {
             continue;
         }
-        let Some(plugin) = OFFICIAL_PLUGINS
-            .iter()
-            .find(|plugin| name == format!("{}-{version}.peekrs", plugin.id))
-        else {
+        let url = format!("https://github.com{ASSET_PATH_MARKER}{path_tail}");
+        if name == "plugins.json" {
+            if url == catalog_url(tag) {
+                catalog = Some(url);
+            }
             continue;
-        };
-        if assets.iter().any(|item| item.id == plugin.id) {
+        }
+        if !name.ends_with(".peekrs") {
             continue;
         }
         let Some(digest_at) = segment.find("sha256:") else {
@@ -537,26 +703,14 @@ fn parse_expanded_assets_html(
         if !is_hex_digest(hash) {
             continue;
         }
-        let url = format!("https://github.com{ASSET_PATH_MARKER}{path_tail}");
-        if !url.starts_with(&format!("{DOWNLOAD_PREFIX}{tag}/"))
-            || !is_official_asset_url(&url, plugin.id, version)
-        {
-            continue;
-        }
-        assets.push(PluginAsset {
-            id: plugin.id.to_string(),
-            version: version.to_string(),
+        raw_assets.push(RawAsset {
+            name: name.to_string(),
             url,
             digest: format!("sha256:{}", hash.to_ascii_lowercase()),
         });
     }
-    if assets.is_empty() {
-        return Err(format!("插件发布 {tag} 里没有可用的官方插件包"));
-    }
-    Ok(OfficialRelease {
-        version: version.to_string(),
-        assets,
-    })
+    let plugins = load_catalog(catalog.as_deref(), tag);
+    resolve_release(tag, version, plugins, &raw_assets)
 }
 
 fn is_official_asset_url(url: &str, id: &str, version: &str) -> bool {
@@ -726,6 +880,38 @@ mod tests {
         );
         assert_eq!(fonts.digest, format!("sha256:{hash}"));
         assert!(release.asset("ebook").is_none());
+    }
+
+    #[test]
+    fn parses_catalog_and_accepts_repo_added_plugin() {
+        let catalog = r#"{
+            "plugins": [
+                {"id":"torrent","name":"种子摘要","bundled":true,"formats":".torrent","description":"d"},
+                {"id":"new-format","name":"新格式","bundled":false,"formats":".a .b","description":"测试"}
+            ]
+        }"#;
+        let plugins = parse_catalog(catalog).unwrap();
+        assert_eq!(plugins.len(), 2);
+        assert!(plugins[0].bundled);
+        assert_eq!(plugins[1].id, "new-format");
+        assert_eq!(plugins[1].formats, ".a .b");
+
+        let hash = "e".repeat(64);
+        let raw = vec![RawAsset {
+            name: "new-format-2.0.0.peekrs".into(),
+            url: "https://github.com/Jonah-77/peekrs/releases/download/plugins-v2.0.0/new-format-2.0.0.peekrs".into(),
+            digest: format!("sha256:{hash}"),
+        }];
+        let release = resolve_release("plugins-v2.0.0", "2.0.0", plugins, &raw).unwrap();
+        assert_eq!(release.plugins.len(), 2);
+        assert_eq!(release.asset("new-format").unwrap().version, "2.0.0");
+        assert!(release.asset("torrent").is_none());
+    }
+
+    #[test]
+    fn rejects_catalog_without_valid_plugins() {
+        assert!(parse_catalog(r#"{"plugins":[]}"#).is_err());
+        assert!(parse_catalog(r#"{"plugins":[{"id":"BAD ID"}]}"#).is_err());
     }
 
     #[test]
