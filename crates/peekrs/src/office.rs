@@ -27,9 +27,9 @@ impl OfficeKind {
     pub fn from_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
         match extension.as_str() {
-            "doc" | "docx" | "docm" => Some(Self::Word),
-            "xls" | "xlsx" | "xlsm" => Some(Self::Excel),
-            "ppt" | "pptx" | "pptm" => Some(Self::PowerPoint),
+            "doc" | "docx" | "docm" | "wps" => Some(Self::Word),
+            "xls" | "xlsx" | "xlsm" | "et" => Some(Self::Excel),
+            "ppt" | "pptx" | "pptm" | "dps" => Some(Self::PowerPoint),
             _ => None,
         }
     }
@@ -133,6 +133,18 @@ mod tests {
         );
         assert_eq!(
             OfficeKind::from_path(Path::new("幻灯片.pptx")),
+            Some(OfficeKind::PowerPoint)
+        );
+        assert_eq!(
+            OfficeKind::from_path(Path::new("文档.WPS")),
+            Some(OfficeKind::Word)
+        );
+        assert_eq!(
+            OfficeKind::from_path(Path::new("台账.ET")),
+            Some(OfficeKind::Excel)
+        );
+        assert_eq!(
+            OfficeKind::from_path(Path::new("汇报.DPS")),
             Some(OfficeKind::PowerPoint)
         );
         assert_eq!(OfficeKind::from_path(Path::new("x.pdf")), None);

@@ -572,6 +572,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "peekrs-plugin-mesh3d"
+version = "1.0.0"
+dependencies = [
+ "peekrs-abi",
+ "windows",
+ "zip",
+]
+
+[[package]]
 name = "peekrs-plugin-torrent"
 version = "1.0.0"
 dependencies = [

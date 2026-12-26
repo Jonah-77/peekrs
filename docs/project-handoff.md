@@ -19,39 +19,40 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 ### 主程序内置
 
 - 文件夹大缩略图网格、`.lnk` 快捷方式解析；
-- 纯文本、代码高亮（含 JSON / JSONL / JSONC）、Markdown、RTF；
+- 纯文本、代码高亮（含 JSON / JSONL / JSONC 与 Jupyter `.ipynb`）、Markdown、RTF；
 - 邮件 `.eml` / `.msg`；
 - 字幕 `.srt` / `.vtt` / `.ass` / `.ssa`；
 - PDF 与 PDF 兼容的 AI（`pdfium.dll`）；
-- Office `doc / docx / docm / xls / xlsx / xlsm / ppt / pptx / pptm`（依赖本机 Office 或 WPS 预览处理器）；
+- Office `doc / docx / docm / xls / xlsx / xlsm / ppt / pptx / pptm`，以及 WPS 的 `wps / et / dps`（依赖本机 Office 或 WPS 预览处理器，按扩展名与默认程序选择已注册的 Shell 预览处理器）；
 - 图片 PNG / JPEG / GIF / BMP / WebP / TIFF / ICO、PSD、EMF / WMF，以及系统 WIC 支持的 HEIC / AVIF / JPEG XL 与常见相机 RAW；
 - 压缩包 zip / cbz / rar / cbr / 7z / tar / tar.gz / tgz / tar.bz2 / tbz2；
 - `.peekrs` 插件包信息卡片与安装；设置 →「插件」页检查、下载、校验并安装、更新或卸载官方插件。
 
 ### 官方 `.peekrs` 插件
 
-插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包；当前官方插件 Release 为 `plugins-v1.0.2`。插件按依赖、体积和常用程度分为两类：
+插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包；当前官方插件 Release 为 `plugins-v1.0.3`。插件按依赖、体积和常用程度分为两类：
 
 - 默认内置插件：`web`、`torrent`，随主程序和便携版一起提供，设置 →「插件」页只展示版本并随主程序更新；插件 Release 中的同名包用于离线重装或手动更新；
-- 可自选插件：`fonts`、`ebook`、`dxf`，不随主程序附带，可在设置 →「插件」页安装、更新、重新安装或卸载，也可下载 `.peekrs` 后按空格安装。
+- 可自选插件：`fonts`、`ebook`、`dxf`、`mesh3d`，不随主程序附带，可在设置 →「插件」页安装、更新、重新安装或卸载，也可下载 `.peekrs` 后按空格安装。
 
 | 插件 | 分类 | 支持格式 | 说明 |
 | --- | --- | --- | --- |
 | `torrent` | 默认内置 | `.torrent` | 解析种子并生成文字摘要 |
-| `web` | 默认内置 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热 |
+| `web` | 默认内置 | `.html .htm .svg .mhtml .mht .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | WebView2 子窗口，每预览独立 STA 线程，支持页内前进 / 后退与预热；MHTML / MHT 在本地解包（支持 base64、quoted-printable、嵌套 MIME 资源与 CSS / 图片 / 脚本的相对路径镜像），把资源地址重写为本地 `file://` 后显示 |
 | `fonts` | 可自选 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张；WOFF 由插件解包，WOFF2 使用 `woff2-patched`；网页字体内存解码后写临时 SFNT 文件交给 GDI，绘制结束删除 |
 | `ebook` | 可自选 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书提取书名、目录与正文；漫画取前 8 页生成缩略图总览；MOBI / AZW3 只支持未压缩与 PalmDOC LZ77，遇到 DRM 或 HUFF/CDIC 会提示不支持，暂不支持 CHM |
 | `dxf` | 可自选 | `.dxf .plt` | 原生 Rust 解析 ASCII 与二进制二维 DXF（不引入第三方解析依赖），并解析 ASCII HP-GL/2 绘图仪 PLT（`PA / PU / PD / PR`、`PE` 编码折线、`AA / AR / AT / RT` 圆弧、`CI` 圆、矩形与填充、`BZ / BR` 贝塞尔、`LB` 文字、PCL/PJL 外包装跳过）；共用自建 Win32/GDI 子窗口绘制线、多段线（含 bulge）、圆、弧、椭圆、样条、文字 / 多行文字、块引用与阵列、DIMENSION 匿名块、实体填充与图案填充；滚轮按光标缩放、左键拖动平移、双击适应窗口、带滚动条、状态栏按钮或 `R` 键旋转 90°；DXF 跳过 3D 实体与外部参照图片，PLT 跳过二进制 HP-GL/2 与多边形缓冲填充，并在底部状态栏提示；`release_window` 向预览线程投递关闭消息后立即返回 |
+| `mesh3d` | 可自选 | `.stl .obj .3mf` | 原生 GDI 子窗口与 z-buffer 软件光栅器，不依赖图形运行时；STL 支持 ASCII / 二进制，OBJ 支持多边形扇形三角化与正负索引，3MF 用 `zip` 读取 `.model` 并解析对象、组件引用与 `build` 变换；包围球归一化、面法线双面光照、左键拖动旋转、滚轮缩放、双击 / `R` 键 / 状态栏按钮复位；超过 80,000 三角面按 stride 抽样并在状态栏提示；`release_window` 投递关闭消息后立即返回 |
 
 插件列表与下载入口见根目录 [README](../README.md) 和 [plugins/README.md](../plugins/README.md)。
 
-### 规划中
+### 后续格式评估
 
-- `odf` 插件：`.odt .ods .odp`；
-- `postscript` 插件：`.ps .eps`（需要 Ghostscript 或进程外方案）；
-- `cad` 后续：`.dwg` 等重依赖格式（DXF 已作为原生可选插件 `dxf` 落地；DWG 需要独立的转换 / 解析方案，适合独立进程）；
-- 电子书插件后续可补 CHM、HUFF/CDIC、XPS / DjVu；
-- 暂不计划：3D 模型、PE / ELF / 安装包 / ISO、DuckDB / Parquet / DICOM / HDF5 / Shapefile / HWP 等。
+- 本机后缀扫描（定向扫描 250,113 个文件、429 种后缀；全盘 2,100,886 个文件、5,057 种后缀）显示：`.stl` 333、`.obj` 2、`.3mf` 1，已落地为 `mesh3d` 可选插件；`.ipynb` 36、`.mht` 68、`.mhtml` 27、`.wps` 11 已作为零成本能力并入主程序（`.ipynb` 高亮、Office 白名单）或 `web` 插件（MHT 解包）；`dxf` 保持 `.dxf .plt`。
+- **DWG（本机 129 个）**：与 DXF 同属 AutoCAD 几何，但 DWG 是私有二进制容器，且各版本格式持续变化。可选方案为：① 调用 ODA File Converter 转为 DXF 再交给现有 `dxf` 渲染（需要用户另装外部程序，许可证与分发受限，且属于进程外依赖）；② 引入 LibreDWG（GPLv3，解析覆盖有限，许可与动态加载风险高）；③ 自研 DWG 解析器（投入过大）。结论：暂不塞进 `dxf` 插件或主程序；若后续确有高频需求，单做成 `dwg` 可选插件，优先采用“检测本机 ODA File Converter / 用户指定转换器 → 转临时 DXF → 调用 `dxf` 解析绘制”的进程外方案，界面明确提示依赖，不实现原生 DWG 解析。
+- **STEP / NX 等参数化 CAD（本机 `.stp` 42、`.step` 1、`.x_t` 40、`.prt` 66）**：属于 B-rep 参数化实体，不是三角网格，不能复用 `mesh3d` 的 STL/OBJ 渲染路径。开源方案 Open CASCADE（OCCT）可读 STEP 并做三角化显示，但体积、构建链和 LGPL 许可复杂；`.prt`（NX）与 `.x_t`（Parasolid）闭源且各版本兼容性差。结论：暂不立项；未来如做，应独立为进程外可选插件（如 `cad3d`），先评估 OCCT 只读 STEP 并输出网格的可行性，NX / Parasolid 不承诺，除非用户本机已有 CAD 提供命令行转换。
+- 旧视频 `.avi` 19 / `.flv` 19 / `.wmv` 2：不为了少量旧格式给主程序或 `web` 插件引入 FFmpeg；继续依赖 WebView2 当前支持的 MP4 / WebM 等格式。
+- 其他轻量候选：`.xmind`（3）、`.chm`（43，已有电子书插件后续可补）、`.odt/.ods/.odp`（可由系统 Office / WPS 预览处理器覆盖）、`.ps/.eps`（需 Ghostscript 或进程外转换，暂缓）；`jar` 730 与 `apk` 68 属于开发包 / 安装包，暂不提供反编译式预览。
 
 ## 3. 仓库结构
 
@@ -78,6 +79,7 @@ plugins/
   peekrs-plugin-fonts/       官方字体插件
   peekrs-plugin-ebook/       官方电子书与漫画插件
   peekrs-plugin-dxf/         官方 CAD 图纸插件（二维 DXF / HP-GL/2 PLT）
+  peekrs-plugin-mesh3d/      官方 3D 模型插件（STL / OBJ / 3MF）
   peekrs-plugin-torrent/     官方种子摘要插件
   peekrs-plugin-web/         官方 WebView2 插件
 templates/plugin-template/   第三方插件模板（独立 Cargo 工程）
@@ -113,6 +115,7 @@ $cargo = '<cargo-home>\bin\cargo.exe'
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-fonts
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-ebook
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-dxf
+pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-mesh3d
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-torrent
 pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 ```

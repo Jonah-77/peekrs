@@ -1,0 +1,10 @@
+id=mesh3d
+bundled=false
+catalog_order=6
+name=3D 模型
+version=1.0.0
+author=Jonah-77
+license=MIT
+entry=peekrs_plugin_mesh3d.dll
+extensions=.stl,.obj,.3mf
+description=3D 模型预览：支持 STL（ASCII / 二进制）、OBJ 网格与 3MF，原生软件渲染，可拖动旋转、滚轮缩放、双击复位视图。

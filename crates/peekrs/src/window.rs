@@ -7023,6 +7023,7 @@ fn is_plugin_web_path(path: &Path) -> bool {
                     | "htm"
                     | "svg"
                     | "mhtml"
+                    | "mht"
                     | "csv"
                     | "tsv"
                     | "psv"
@@ -7140,13 +7141,13 @@ fn kind_of(path: &Path) -> &'static str {
         "txt" | "log" | "md" | "json" | "xml" | "toml" | "yaml" | "yml" | "ini" | "cfg" => "文本",
         "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "hpp" | "cs" | "go" | "java" | "sh"
         | "css" | "sql" => "代码",
-        "html" | "htm" | "mhtml" => "网页",
+        "html" | "htm" | "mhtml" | "mht" => "网页",
         "torrent" => "种子",
         "pdf" => "PDF",
         "ai" => "设计稿",
-        "doc" | "docx" => "Word 文档",
-        "xls" | "xlsx" => "表格",
-        "ppt" | "pptx" => "幻灯片",
+        "doc" | "docx" | "wps" => "Word 文档",
+        "xls" | "xlsx" | "et" => "表格",
+        "ppt" | "pptx" | "dps" => "幻灯片",
         "zip" | "rar" | "7z" | "tar" | "gz" => "压缩包",
         "mp4" | "mkv" | "mov" | "m4v" | "avi" | "webm" => "视频",
         "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" => "音频",
