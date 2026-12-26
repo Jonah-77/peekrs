@@ -22,7 +22,7 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 
 ## 官方插件
 
-主程序 Release 只包含便携版和安装包；插件包在单独的 [插件 Release](https://github.com/Jonah-77/peekrs/releases/tag/plugins-v1.0.1)（`plugins-v*` 标签）发布。插件按依赖、体积和常用程度分为两类。
+主程序 Release 只包含便携版和安装包；插件包在单独的 [插件 Release](https://github.com/Jonah-77/peekrs/releases/tag/plugins-v1.0.2)（`plugins-v*` 标签）发布。插件按依赖、体积和常用程度分为两类。
 
 插件包统一使用 `.peekrs` 后缀。推荐在 peekrs 的「设置 → 插件」页检查并安装可自选插件：程序只读取 `Jonah-77/peekrs` 的官方 `plugins-v*` Release，下载后校验 SHA-256、清单、id、版本、ABI 与目录结构；首次安装会立即加载生效，已安装插件的更新或重新安装会先保存到待更新目录，重启 peekrs 时自动替换；已安装的可选插件可直接卸载，已经加载的插件会在重启后删除其目录。也可以手动下载 `.peekrs`，在资源管理器选中按空格，确认卡片信息后按 Enter 或点击「安装插件」；手动覆盖已安装插件前请先退出 peekrs。
 
@@ -32,8 +32,8 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 
 | 插件 | 支持格式 | 功能 | 源码 | 下载 |
 | --- | --- | --- | --- | --- |
-| 种子摘要 `torrent` | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [plugins/peekrs-plugin-torrent](plugins/peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/torrent-1.0.0.peekrs) |
-| 网页与媒体 `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [plugins/peekrs-plugin-web](plugins/peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/web-1.0.0.peekrs) |
+| 种子摘要 `torrent` | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [plugins/peekrs-plugin-torrent](plugins/peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/torrent-1.0.0.peekrs) |
+| 网页与媒体 `web` | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [plugins/peekrs-plugin-web](plugins/peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/web-1.0.0.peekrs) |
 
 ### 可自选插件
 
@@ -41,9 +41,9 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 
 | 插件 | 支持格式 | 功能 | 源码 | 下载 |
 | --- | --- | --- | --- | --- |
-| 字体预览 `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持单字体、字体合集与网页字体 | [plugins/peekrs-plugin-fonts](plugins/peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/fonts-1.0.0.peekrs) |
-| 电子书与漫画 `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览 | [plugins/peekrs-plugin-ebook](plugins/peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/ebook-1.0.0.peekrs) |
-| CAD 图纸 `dxf` | `.dxf .plt` | DXF 与 HP-GL/2 绘图仪 PLT 二维预览：线、多段线、编码折线、圆、弧、椭圆、样条、文字、块引用、填充与标注；支持滚轮缩放、拖动平移、双击适应窗口与旋转 90° | [plugins/peekrs-plugin-dxf](plugins/peekrs-plugin-dxf) | [dxf-1.0.1.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/dxf-1.0.1.peekrs) |
+| 字体预览 `fonts` | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持单字体、字体合集与网页字体 | [plugins/peekrs-plugin-fonts](plugins/peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/fonts-1.0.0.peekrs) |
+| 电子书与漫画 `ebook` | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览 | [plugins/peekrs-plugin-ebook](plugins/peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/ebook-1.0.0.peekrs) |
+| CAD 图纸 `dxf` | `.dxf .plt` | DXF 与 HP-GL/2 绘图仪 PLT 二维预览：线、多段线、编码折线、圆、弧、椭圆、样条、文字、块引用、填充与标注；支持滚轮缩放、拖动平移、双击适应窗口与旋转 90° | [plugins/peekrs-plugin-dxf](plugins/peekrs-plugin-dxf) | [dxf-1.0.2.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/dxf-1.0.2.peekrs) |
 
 所有官方插件源码都在 [`plugins/`](plugins) 下，说明见 [plugins/README.md](plugins/README.md)；制作第三方插件请从 [templates/plugin-template](templates/plugin-template) 开始。
 

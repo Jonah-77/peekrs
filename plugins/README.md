@@ -12,8 +12,8 @@ peekrs 的插件包使用 `.peekrs` 后缀，通过单独的插件 Release（`pl
 
 | 插件 | 版本 | 支持格式 | 功能 | 源码入口 | 下载 |
 | --- | --- | --- | --- | --- | --- |
-| 种子摘要 `torrent` | 1.0.0 | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [peekrs-plugin-torrent](peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/torrent-1.0.0.peekrs) |
-| 网页与媒体 `web` | 1.0.0 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [peekrs-plugin-web](peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/web-1.0.0.peekrs) |
+| 种子摘要 `torrent` | 1.0.0 | `.torrent` | 解析种子文件，显示名称、大小、文件数量与主要文件列表 | [peekrs-plugin-torrent](peekrs-plugin-torrent) | [torrent-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/torrent-1.0.0.peekrs) |
+| 网页与媒体 `web` | 1.0.0 | `.html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv` | 使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音视频 | [peekrs-plugin-web](peekrs-plugin-web) | [web-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/web-1.0.0.peekrs) |
 
 ## 可自选插件
 
@@ -21,9 +21,9 @@ peekrs 的插件包使用 `.peekrs` 后缀，通过单独的插件 Release（`pl
 
 | 插件 | 版本 | 支持格式 | 功能 | 源码入口 | 下载 |
 | --- | --- | --- | --- | --- | --- |
-| 字体预览 `fonts` | 1.0.0 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2 | [peekrs-plugin-fonts](peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/fonts-1.0.0.peekrs) |
-| 电子书与漫画 `ebook` | 1.0.0 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览。MOBI / AZW3 不支持 DRM 或 HUFF/CDIC 压缩，暂不支持 CHM | [peekrs-plugin-ebook](peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/ebook-1.0.0.peekrs) |
-| CAD 图纸 `dxf` | 1.0.1 | `.dxf .plt` | DXF 与 HP-GL/2 绘图仪 PLT 二维预览：线、多段线、编码折线、圆、弧、椭圆、样条、文字、块引用、填充与标注；滚轮缩放、拖动平移、双击适应窗口、状态栏按钮或 `R` 键顺时针旋转 90°。跳过 DXF 3D 实体与外参图片；PLT 暂不支持二进制 HP-GL/2 与多边形缓冲填充 | [peekrs-plugin-dxf](peekrs-plugin-dxf) | [dxf-1.0.1.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.1/dxf-1.0.1.peekrs) |
+| 字体预览 `fonts` | 1.0.0 | `.ttf .otf .ttc .otc .woff .woff2` | 用字体本身绘制样张，支持 TrueType / OpenType 单字体与合集，以及网页字体 WOFF、WOFF2 | [peekrs-plugin-fonts](peekrs-plugin-fonts) | [fonts-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/fonts-1.0.0.peekrs) |
+| 电子书与漫画 `ebook` | 1.0.0 | `.epub .mobi .azw3 .fb2 .cbz .cbr` | 电子书显示书名、目录与正文；CBZ / CBR 漫画生成前几页缩略图总览。MOBI / AZW3 不支持 DRM 或 HUFF/CDIC 压缩，暂不支持 CHM | [peekrs-plugin-ebook](peekrs-plugin-ebook) | [ebook-1.0.0.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/ebook-1.0.0.peekrs) |
+| CAD 图纸 `dxf` | 1.0.2 | `.dxf .plt` | DXF 与 HP-GL/2 绘图仪 PLT 二维预览：线、多段线、编码折线、圆、弧、椭圆、样条、文字、块引用、填充与标注；滚轮缩放、拖动平移、双击适应窗口、状态栏按钮或 `R` 键顺时针旋转 90°。跳过 DXF 3D 实体与外参图片；PLT 暂不支持二进制 HP-GL/2 与多边形缓冲填充 | [peekrs-plugin-dxf](peekrs-plugin-dxf) | [dxf-1.0.2.peekrs](https://github.com/Jonah-77/peekrs/releases/download/plugins-v1.0.2/dxf-1.0.2.peekrs) |
 
 ## 内置能力
 
