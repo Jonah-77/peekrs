@@ -522,6 +522,53 @@ fn fill_accent() -> COLORREF {
 /// Opens the settings window, creating it on first use. Called from the tray
 /// menu.
 pub fn open() {
+    open_at(Page::Preview);
+}
+
+/// Opens settings directly on the plugins page, used after an automatic restart
+/// that applied a plugin update or uninstall.
+pub fn open_plugins() {
+    open_at(Page::Plugins);
+}
+
+/// Launches a fresh process to finish replacing/removing a mapped plugin DLL,
+/// then asks the resident window to shut down. Called only after the user
+/// confirms the result dialog.
+fn restart_after_plugin_change() {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            crate::log::write(&format!(
+                "插件变更后自动重启失败（找不到程序路径）：{error}"
+            ));
+            show_settings_message(
+                "自动重启失败",
+                &format!("无法定位 peekrs 程序：\n\n{error}\n\n请手动退出并重新打开 peekrs。"),
+                true,
+            );
+            return;
+        }
+    };
+    match std::process::Command::new(exe).arg("--restart").spawn() {
+        Ok(child) => {
+            crate::log::write(&format!(
+                "插件变更需要重启：已启动新进程 pid={}",
+                child.id()
+            ));
+            crate::window::request_restart_exit();
+        }
+        Err(error) => {
+            crate::log::write(&format!("插件变更后自动重启失败：{error}"));
+            show_settings_message(
+                "自动重启失败",
+                &format!("无法启动新的 peekrs 进程：\n\n{error}\n\n请手动退出并重新打开 peekrs。"),
+                true,
+            );
+        }
+    }
+}
+
+fn open_at(initial_page: Page) {
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             return;
@@ -590,7 +637,7 @@ pub fn open() {
                 *slot.borrow_mut() = Some(SettingsState {
                     hwnd: window,
                     dpi: layout.dpi,
-                    page: Page::Preview,
+                    page: initial_page,
                     focus_row: 0,
                     hovered: None,
                     keyboard: false,
@@ -611,10 +658,10 @@ pub fn open() {
         };
 
         let current_dpi = with_state(|state| state.dpi).unwrap_or(layout.dpi);
-        // Reopening settings always starts from the preview page, even if the
-        // window was closed while looking at About or Help.
+        // Reopening from the tray starts on the preview page; an automatic
+        // restart after a plugin change asks for the plugins page explicitly.
         with_state_mut(|state| {
-            state.page = Page::Preview;
+            state.page = initial_page;
             state.focus_row = 0;
             state.hovered = None;
             state.keyboard = false;
@@ -1228,7 +1275,7 @@ fn trigger_plugin_uninstall(index: usize) {
         formats.clone()
     };
     let body = format!(
-        "确定要卸载插件「{}」吗？\n\n当前版本：v{}\n支持格式：{}\n\n卸载后可在「插件」页重新安装；正在运行的插件会在重启 peekrs 后完成移除。",
+        "确定要卸载插件「{}」吗？\n\n当前版本：v{}\n支持格式：{}\n\n卸载后可在「插件」页重新安装；确认后会重启 peekrs 并完成移除。",
         plugin.name, current, formats_text
     );
     if !confirm_settings_message("卸载插件", &body) {
@@ -1241,6 +1288,7 @@ fn trigger_plugin_uninstall(index: usize) {
     });
     let result = crate::plugin_updates::uninstall_plugin(&plugin.id);
     let mut popup: Option<(String, String, bool)> = None;
+    let mut restart = false;
     with_state_mut(|state| {
         state.plugin_ui.refresh_disk();
         match &result {
@@ -1259,14 +1307,15 @@ fn trigger_plugin_uninstall(index: usize) {
                 ));
             }
             Ok(crate::plugin_updates::UninstallResult::PendingRestart) => {
+                restart = true;
                 state.plugin_ui.notes.insert(
                     plugin.id.clone(),
-                    PluginNote::Ok("已卸载，重启 peekrs 后生效".to_string()),
+                    PluginNote::Ok("已卸载，确定后自动重启生效".to_string()),
                 );
                 popup = Some((
                     "插件已卸载".to_string(),
                     format!(
-                        "插件「{}」已卸载。\n\n重启 peekrs 后将完成移除，之后以下格式不再由该插件预览：{}",
+                        "插件「{}」已卸载。\n\n点击「确定」后 peekrs 将自动重启并完成移除，之后以下格式不再由该插件预览：{}",
                         plugin.name, formats_text
                     ),
                     false,
@@ -1293,13 +1342,17 @@ fn trigger_plugin_uninstall(index: usize) {
         match &result {
             Ok(crate::plugin_updates::UninstallResult::Removed) => "已移除".to_string(),
             Ok(crate::plugin_updates::UninstallResult::PendingRestart) => {
-                "等待重启移除".to_string()
+                "等待自动重启移除".to_string()
             }
             Err(error) => format!("失败：{error}"),
         }
     ));
     if let Some((title, body, error)) = popup {
         show_settings_message(&title, &body, error);
+    }
+    if restart {
+        restart_after_plugin_change();
+        return;
     }
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1832,6 +1885,7 @@ unsafe extern "system" fn wndproc(
             if !pointer.is_null() {
                 let outcome = unsafe { *Box::from_raw(pointer) };
                 let mut popup: Option<(String, String, bool)> = None;
+                let mut restart = false;
                 with_state_mut(|state| {
                     state.plugin_ui.active = None;
                     state.plugin_ui.refresh_disk();
@@ -1852,7 +1906,8 @@ unsafe extern "system" fn wndproc(
                                     false,
                                 ));
                             } else {
-                                let note = format!("已安装 v{version}，重启 peekrs 后生效");
+                                restart = true;
+                                let note = format!("已安装 v{version}，确定后自动重启生效");
                                 state
                                     .plugin_ui
                                     .notes
@@ -1860,7 +1915,7 @@ unsafe extern "system" fn wndproc(
                                 popup = Some((
                                     "插件安装成功".to_string(),
                                     format!(
-                                        "插件「{}」已安装成功。\n\n重启 peekrs 后生效。",
+                                        "插件「{}」已安装成功。\n\n点击「确定」后 peekrs 将自动重启并加载该插件。",
                                         outcome.name
                                     ),
                                     false,
@@ -1868,7 +1923,8 @@ unsafe extern "system" fn wndproc(
                             }
                         }
                         Ok(crate::plugin_updates::InstallResult::PendingRestart { version }) => {
-                            let note = "已下载并通过校验，重启 peekrs 后自动替换旧版本".to_string();
+                            restart = true;
+                            let note = "已下载并通过校验，确定后自动重启生效".to_string();
                             state
                                 .plugin_ui
                                 .notes
@@ -1876,7 +1932,7 @@ unsafe extern "system" fn wndproc(
                             popup = Some((
                                 "插件更新已准备好".to_string(),
                                 format!(
-                                    "插件「{}」的 v{version} 已下载并通过校验。\n\n重启 peekrs 后生效。",
+                                    "插件「{}」的 v{version} 已下载并通过校验。\n\n点击「确定」后 peekrs 将自动重启并加载新版本。",
                                     outcome.name
                                 ),
                                 false,
@@ -1903,13 +1959,17 @@ unsafe extern "system" fn wndproc(
                         Ok(crate::plugin_updates::InstallResult::Installed { version, loaded }) =>
                             format!("已安装 v{version}（加载 {loaded} 个）"),
                         Ok(crate::plugin_updates::InstallResult::PendingRestart { version }) => {
-                            format!("v{version} 已就绪，等待重启")
+                            format!("v{version} 已就绪，等待自动重启")
                         }
                         Err(error) => format!("失败：{error}"),
                     }
                 ));
                 if let Some((title, body, error)) = popup {
                     show_settings_message(&title, &body, error);
+                }
+                if restart {
+                    restart_after_plugin_change();
+                    return LRESULT(0);
                 }
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -2632,7 +2692,7 @@ unsafe fn draw_plugin_item(
     } else if active {
         ("处理中…", false, false)
     } else if removing || pending.is_some() {
-        ("等待重启", false, false)
+        ("等待自动重启", false, false)
     } else if let Some(asset) = asset {
         let label = match installed {
             None => "安装",
@@ -2653,10 +2713,10 @@ unsafe fn draw_plugin_item(
     } else if removing {
         match installed {
             Some(current) => format!("v{current} · 重启后卸载"),
-            None => "等待重启卸载".to_string(),
+            None => "等待自动重启卸载".to_string(),
         }
     } else if let Some(version) = pending {
-        format!("v{version} 已就绪，重启后生效")
+        format!("v{version} 已就绪，确定后自动重启生效")
     } else {
         match (installed, latest) {
             (Some(current), Some(latest)) if crate::update::is_newer(latest, current) => {
@@ -3078,7 +3138,7 @@ unsafe fn draw_plugins(
         (format!("检查更新失败：{error}"), error_fg())
     } else {
         (
-            "插件列表随官方发布自动获取；安装前会校验文件完整性与版本兼容性，卸载后重启生效。"
+            "插件列表随官方发布自动获取；安装前会校验文件完整性与版本兼容性，更新或卸载占用中的插件后会自动重启并回到本页。"
                 .to_string(),
             palette.dim_fg,
         )
