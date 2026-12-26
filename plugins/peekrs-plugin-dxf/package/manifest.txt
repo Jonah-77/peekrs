@@ -1,9 +1,9 @@
 id=dxf
 catalog_order=5
 name=CAD 图纸
-version=1.0.0
+version=1.0.1
 author=Jonah-77
 license=MIT
 entry=peekrs_plugin_dxf.dll
 extensions=.dxf,.plt
-description=二维 CAD 图纸预览：支持 DXF 与 HP-GL/2 绘图仪 PLT（线、多段线、编码折线、圆、圆弧、椭圆、样条、文字、块引用、填充与标注），滚轮缩放、拖动平移。3D 实体与外参图片不显示。
+description=二维 CAD 图纸预览：支持 DXF 与 HP-GL/2 绘图仪 PLT（线、多段线、编码折线、圆、圆弧、椭圆、样条、文字、块引用、填充与标注），滚轮缩放、拖动平移、旋转 90° 与滚动条。3D 实体与外参图片不显示。
