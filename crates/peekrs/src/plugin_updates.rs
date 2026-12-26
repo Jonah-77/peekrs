@@ -10,7 +10,7 @@
 //! `%LOCALAPPDATA%\peekrs\plugins\.pending` and swapped in before `Host::load`
 //! on the next start, because Windows keeps loaded DLLs locked.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -326,8 +326,13 @@ pub fn installed_versions() -> HashMap<String, String> {
 }
 
 pub fn pending_versions() -> HashMap<String, String> {
+    pending_versions_in(&plugin_package::install_root())
+}
+
+fn pending_versions_in(root: &Path) -> HashMap<String, String> {
     let mut versions = HashMap::new();
-    let Ok(entries) = fs::read_dir(pending_dir()) else {
+    let removing = pending_removals_in(root);
+    let Ok(entries) = fs::read_dir(root.join(".pending")) else {
         return versions;
     };
     for entry in entries.flatten() {
@@ -342,7 +347,10 @@ pub fn pending_versions() -> HashMap<String, String> {
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        if !is_plugin_id(id) || official_plugin(id).is_some_and(|plugin| plugin.bundled) {
+        if !is_plugin_id(id)
+            || removing.contains(id)
+            || official_plugin(id).is_some_and(|plugin| plugin.bundled)
+        {
             continue;
         }
         if let Ok(summary) = plugin_package::inspect(&path) {
@@ -352,6 +360,126 @@ pub fn pending_versions() -> HashMap<String, String> {
         }
     }
     versions
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UninstallResult {
+    Removed,
+    PendingRestart,
+}
+
+/// Plugin ids waiting for their directory to be deleted on the next start.
+pub fn pending_removals() -> HashSet<String> {
+    pending_removals_in(&plugin_package::install_root())
+}
+
+fn pending_removals_in(root: &Path) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let Ok(entries) = fs::read_dir(root.join(".remove")) else {
+        return ids;
+    };
+    for entry in entries.flatten() {
+        let is_file = entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false);
+        let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if is_file && is_plugin_id(&id) {
+            ids.insert(id);
+        }
+    }
+    ids
+}
+
+/// Cancels a staged removal after the plugin has been installed again.
+pub(crate) fn cancel_pending_uninstall(id: &str) {
+    if is_plugin_id(id) {
+        let _ = fs::remove_file(plugin_package::install_root().join(".remove").join(id));
+    }
+}
+
+/// Deletes an installed optional plugin. A loaded DLL keeps its directory
+/// locked on Windows, so in that case a removal marker is written and the
+/// directory is deleted before `Host::load` on the next start.
+pub fn uninstall_plugin(id: &str) -> Result<UninstallResult, String> {
+    if !is_plugin_id(id) {
+        return Err(format!("插件 id 无效：{id}"));
+    }
+    if official_plugin(id).is_some_and(|plugin| plugin.bundled) {
+        return Err("内置插件随主程序提供，不能单独卸载".into());
+    }
+    let result = uninstall_from_root(&plugin_package::install_root(), id)?;
+    crate::log::write(&format!(
+        "plugin: uninstall {id} -> {}",
+        match result {
+            UninstallResult::Removed => "removed",
+            UninstallResult::PendingRestart => "pending restart",
+        }
+    ));
+    Ok(result)
+}
+
+fn uninstall_from_root(root: &Path, id: &str) -> Result<UninstallResult, String> {
+    let pending = root.join(".pending");
+    let _ = fs::remove_file(pending.join(format!("{id}.peekrs")));
+    let _ = fs::remove_file(pending.join(format!("{id}.sha256")));
+
+    let marker_dir = root.join(".remove");
+    let marker = marker_dir.join(id);
+    let directory = root.join(id);
+    if directory.exists() {
+        if fs::remove_dir_all(&directory).is_ok() {
+            let _ = fs::remove_file(&marker);
+            return Ok(UninstallResult::Removed);
+        }
+        fs::create_dir_all(&marker_dir).map_err(|error| format!("无法创建待卸载目录：{error}"))?;
+        fs::write(&marker, "pending\n").map_err(|error| format!("无法记录待卸载插件：{error}"))?;
+        return Ok(UninstallResult::PendingRestart);
+    }
+    let _ = fs::remove_file(&marker);
+    Ok(UninstallResult::Removed)
+}
+
+fn apply_pending_removals_in(root: &Path) -> usize {
+    let marker_dir = root.join(".remove");
+    let Ok(entries) = fs::read_dir(&marker_dir) else {
+        return 0;
+    };
+    let mut applied = 0;
+    for entry in entries.flatten() {
+        let marker = entry.path();
+        let is_file = entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false);
+        if !is_file {
+            continue;
+        }
+        let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !is_plugin_id(&id) {
+            continue;
+        }
+        let pending = root.join(".pending");
+        let _ = fs::remove_file(pending.join(format!("{id}.peekrs")));
+        let _ = fs::remove_file(pending.join(format!("{id}.sha256")));
+        let directory = root.join(&id);
+        if directory.exists() {
+            if let Err(error) = fs::remove_dir_all(&directory) {
+                crate::log::write(&format!(
+                    "plugin: removing uninstalled plugin {id} failed: {error}"
+                ));
+                continue;
+            }
+        }
+        let _ = fs::remove_file(&marker);
+        crate::log::write(&format!("plugin: removed {id}"));
+        applied += 1;
+    }
+    applied
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -446,6 +574,7 @@ fn finish_package(
         return Err("插件包版本与发布版本不一致".into());
     }
     plugin_package::validate_package_abi(package)?;
+    cancel_pending_uninstall(id);
 
     if already_installed {
         let pending = pending_dir();
@@ -500,6 +629,7 @@ fn desired_version(package: &Path, id: &str) -> Result<String, String> {
 /// Installs any verified update packages left for this start, before the host
 /// maps plugin DLLs. Returns the number of packages applied.
 pub fn apply_pending_updates() -> usize {
+    apply_pending_removals_in(&plugin_package::install_root());
     let pending = pending_dir();
     let Ok(entries) = fs::read_dir(&pending) else {
         return 0;
@@ -550,6 +680,7 @@ pub fn apply_pending_updates() -> usize {
         }
         match plugin_package::install(&package) {
             Ok((summary, _)) => {
+                cancel_pending_uninstall(&id);
                 crate::log::write(&format!(
                     "plugin: applied pending update {} v{}",
                     summary.manifest.id, summary.manifest.version
@@ -931,5 +1062,54 @@ mod tests {
             "fonts",
             "1.0.0"
         ));
+    }
+
+    #[test]
+    fn uninstall_removes_plugin_and_queued_update() {
+        let root =
+            std::env::temp_dir().join(format!("peekrs-uninstall-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("fonts")).unwrap();
+        fs::write(root.join("fonts").join("manifest.txt"), "id=fonts").unwrap();
+        fs::create_dir_all(root.join(".pending")).unwrap();
+        fs::write(root.join(".pending").join("fonts.peekrs"), b"zip").unwrap();
+        fs::write(root.join(".pending").join("fonts.sha256"), b"hash").unwrap();
+
+        assert_eq!(
+            uninstall_from_root(&root, "fonts").unwrap(),
+            UninstallResult::Removed
+        );
+        assert!(!root.join("fonts").exists());
+        assert!(!root.join(".pending").join("fonts.peekrs").exists());
+        assert!(!root.join(".pending").join("fonts.sha256").exists());
+        assert!(pending_removals_in(&root).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_uninstall_is_applied_before_loading() {
+        let root =
+            std::env::temp_dir().join(format!("peekrs-pending-remove-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dxf")).unwrap();
+        fs::write(root.join("dxf").join("manifest.txt"), "id=dxf").unwrap();
+        fs::create_dir_all(root.join(".pending")).unwrap();
+        fs::write(root.join(".pending").join("dxf.peekrs"), b"zip").unwrap();
+        fs::create_dir_all(root.join(".remove")).unwrap();
+        fs::write(root.join(".remove").join("dxf"), b"pending\n").unwrap();
+
+        assert_eq!(pending_removals_in(&root).len(), 1);
+        assert_eq!(apply_pending_removals_in(&root), 1);
+        assert!(!root.join("dxf").exists());
+        assert!(!root.join(".pending").join("dxf.peekrs").exists());
+        assert!(pending_removals_in(&root).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundled_plugin_cannot_be_uninstalled() {
+        assert!(uninstall_plugin("web").is_err());
+        assert!(uninstall_plugin("torrent").is_err());
+        assert!(uninstall_plugin("../x").is_err());
     }
 }

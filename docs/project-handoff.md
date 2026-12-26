@@ -26,14 +26,14 @@ peekrs 是 Windows 上的轻量文件预览器：在资源管理器选中文件�
 - Office `doc / docx / docm / xls / xlsx / xlsm / ppt / pptx / pptm`（依赖本机 Office 或 WPS 预览处理器）；
 - 图片 PNG / JPEG / GIF / BMP / WebP / TIFF / ICO、PSD、EMF / WMF，以及系统 WIC 支持的 HEIC / AVIF / JPEG XL 与常见相机 RAW；
 - 压缩包 zip / cbz / rar / cbr / 7z / tar / tar.gz / tgz / tar.bz2 / tbz2；
-- `.peekrs` 插件包信息卡片与安装；设置 →「插件」页检查、下载、校验并安装或更新官方插件。
+- `.peekrs` 插件包信息卡片与安装；设置 →「插件」页检查、下载、校验并安装、更新或卸载官方插件。
 
 ### 官方 `.peekrs` 插件
 
 插件包通过单独的插件 Release（`plugins-v*` 标签）发布，主程序 `v*` Release 只包含便携版和安装包。插件按依赖、体积和常用程度分为两类：
 
 - 默认内置插件：`web`、`torrent`，随主程序和便携版一起提供，设置 →「插件」页只展示版本并随主程序更新；插件 Release 中的同名包用于离线重装或手动更新；
-- 可自选插件：`fonts`、`ebook`、`dxf`，不随主程序附带，可在设置 →「插件」页安装、更新或重新安装，也可下载 `.peekrs` 后按空格安装。
+- 可自选插件：`fonts`、`ebook`、`dxf`，不随主程序附带，可在设置 →「插件」页安装、更新、重新安装或卸载，也可下载 `.peekrs` 后按空格安装。
 
 | 插件 | 分类 | 支持格式 | 说明 |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ crates/peekrs/               主程序
     render.rs                内置渲染分派（插件优先，然后 builtin）
     host.rs                  插件发现、加载、分发、运行中追加加载
     plugin_package.rs        .peekrs 读取、校验与安装
-    plugin_updates.rs        官方插件目录、Release 下载校验与待更新替换
+    plugin_updates.rs        官方插件目录、Release 下载校验、待更新替换与待卸载清理
     pdf.rs                   pdfium 动态加载、页面渲染、文本与图片对象
     office.rs / office_host.rs  系统 Office 预览宿主、内嵌图片提取
     archive.rs               压缩包列表与按需解压缓存
@@ -150,7 +150,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 
 ### 启动与驻留
 
-`main.rs` 调用 `app.rs`，完成单实例校验后先调用 `plugin_updates::apply_pending_updates()` 替换已校验的待更新插件，再执行 `Host::load()` 加载插件并进入消息循环常驻。
+`main.rs` 调用 `app.rs`，完成单实例校验后先调用 `plugin_updates::apply_pending_updates()` 处理待卸载插件并替换已校验的待更新插件，再执行 `Host::load()` 加载插件并进入消息循环常驻。
 
 `Host::load()` 先扫描 `<exe目录>\plugins\`（顶层 `.dll` 或一级子目录里的 `.dll`），再扫描 `%LOCALAPPDATA%\peekrs\plugins\`，跳过 `.` 开头的临时目录，按 canonical path 去重。加载时查找 `peekrs_plugin_entry_v1`，校验 ABI，按需调用 `create` 与 `prewarm`。已映射的插件 DLL 在进程存活期间不卸载；`.peekrs` 安装通过 `Host::load_installed` 追加加载。
 
@@ -181,7 +181,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 - `manifest.txt`（UTF-8，`key=value`，`#` 注释）：`id`、`name`、`version`、`author`、`license`、`entry`、`extensions`、`description`；`id` 只允许小写字母、数字、`-`、`_`，最长 40；
 - 安装位置：`%LOCALAPPDATA%\peekrs\plugins\<id>\`。先解压到临时目录再整体移动；目标目录已有插件且 DLL 被占用时提示先退出 peekrs；
 - 安装成功会弹出提示框并立即调用 `Host::load_installed` 加载；已安装同一 `id` 时卡片显示「已安装」；
-- 设置 →「插件」页只读取官方仓库的 `plugins-v*` Release：优先使用 GitHub API 返回的资产 `sha256:` digest，API 限流或不可用时回退解析 Releases 网页与 `expanded_assets` 页面里的版本、资产链接和 digest；插件显示信息、内置分类与数量从 Release 资产 `plugins.json` 动态读取（离线或缺失时回退内置静态表）。页面列表区域可滚动：滚轮、PageUp / PageDown / Home / End 和可拖动滚动条；插件卡片按可视区域裁剪命中。<br>下载后按 digest 校验，再检查 manifest id、版本、目录结构与 ABI；首次安装立即加载，更新或重新安装写入 `.pending\<id>.peekrs` 与 `.pending\<id>.sha256`，下次启动在 `Host::load` 前替换。插件发布流水线同时生成 `plugins.json` 与 `SHA256SUMS.txt` 供自动目录和手动核对；
+- 设置 →「插件」页只读取官方仓库的 `plugins-v*` Release：优先使用 GitHub API 返回的资产 `sha256:` digest，API 限流或不可用时回退解析 Releases 网页与 `expanded_assets` 页面里的版本、资产链接和 digest；插件显示信息、内置分类与数量从 Release 资产 `plugins.json` 动态读取（离线或缺失时回退内置静态表）。页面列表区域可滚动：滚轮、PageUp / PageDown / Home / End 和可拖动滚动条；插件卡片按可视区域裁剪命中。<br>下载后按 digest 校验，再检查 manifest id、版本、目录结构与 ABI；首次安装立即加载，更新或重新安装写入 `.pending\<id>.peekrs` 与 `.pending\<id>.sha256`，下次启动在 `Host::load` 前替换。已安装的可选插件卡片提供「卸载」按钮（内置插件不可卸载），确认后若目录未被占用则立即删除，否则写入 `.remove\<id>` 标记并在下次启动 `Host::load` 前删除插件目录、清掉同 id 的待更新包。插件发布流水线同时生成 `plugins.json` 与 `SHA256SUMS.txt` 供自动目录和手动核对；
 - ABI 细节见 `docs/plugin-abi.md` 和 `docs/plugin-development.md`；
 - 插件选择 `<exe目录>\plugins\` 优先于 `%LOCALAPPDATA%\peekrs\plugins\`，排在前面的插件先匹配扩展名。
 
@@ -195,7 +195,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 2. `folder_thumb_cache` 依赖 `begin()` 开头调用 `save_folder_thumbs()`，调整顺序时保留这个前提；
 3. 鼠标侧键返回由窗口消息统一处理，不要只修标题栏或只修内容区；
 4. Office 预览宿主在独立 STA 线程，修改右键菜单或内嵌图片提取后要实际验证 Excel 右键、复制与图片提取；
-5. 插件 DLL 在进程存活期间无法真正卸载：设置页更新走 `.pending` 在下次启动替换，手动覆盖仍需先退出 peekrs；
+5. 插件 DLL 在进程存活期间无法真正卸载：设置页更新走 `.pending`、卸载走 `.remove`，都在下次启动替换或删除；手动覆盖仍需先退出 peekrs；
 6. `try_text` 是最后兜底，新增格式的内置解析要放在它前面，避免二进制文件被当文本；
 7. 字体插件依赖 `woff2-patched 0.4.0`（Cargo 中别名为 `woff2`），`woff2 0.3.0` 与当前依赖不兼容；
 8. 公开仓库只使用账号名 `Jonah-77` 与 GitHub noreply 邮箱；提交前检查所有改动文件，不要带入本机绝对路径、个人姓名、公司或客户名称、token 等敏感内容；

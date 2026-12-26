@@ -6,7 +6,7 @@
 //! and clicking never flashes and the first frame is never blank.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 
@@ -40,12 +40,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MessageBoxW, PostMessageW,
     RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, CS_HREDRAW, CS_VREDRAW, DI_NORMAL, HICON, HTCLIENT, HWND_TOP, ICON_SMALL,
-    IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTCOLOR, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
-    SM_CXSMICON, SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_MINIMIZEBOX, WS_SYSMENU,
+    IDC_ARROW, IDC_HAND, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, MB_DEFBUTTON2, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, SM_CXSMICON, SM_CYSMICON,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 use crate::config::{self, TriggerKey};
@@ -123,7 +123,7 @@ impl Page {
         match self {
             Page::Preview => "文件预览的触发方式与浏览习惯",
             Page::General => "外观模式与系统启动行为",
-            Page::Plugins => "官方插件的按需安装、校验与更新",
+            Page::Plugins => "官方插件的按需安装、卸载、校验与更新",
             Page::Help => "快速上手、三种窗口状态与常用快捷键",
             Page::About => "版本信息、更新检查与开源许可",
         }
@@ -149,6 +149,7 @@ enum Hit {
     CheckUpdate,
     CheckPlugins,
     PluginAction(usize),
+    PluginUninstall(usize),
     PluginScrollbar,
     PluginScrollTrack,
     RepoLink,
@@ -275,24 +276,34 @@ struct PluginUi {
     check_error: Option<String>,
     installed: HashMap<String, String>,
     pending: HashMap<String, String>,
+    removing: HashSet<String>,
     active: Option<String>,
     notes: HashMap<String, PluginNote>,
 }
 
 impl PluginUi {
     fn load() -> Self {
-        Self {
+        let mut ui = Self {
             checked: false,
             checking: false,
             latest_version: None,
             plugins: crate::plugin_updates::fallback_plugins(),
             assets: Vec::new(),
             check_error: None,
-            installed: crate::plugin_updates::installed_versions(),
-            pending: crate::plugin_updates::pending_versions(),
+            installed: HashMap::new(),
+            pending: HashMap::new(),
+            removing: HashSet::new(),
             active: None,
             notes: HashMap::new(),
-        }
+        };
+        ui.refresh_disk();
+        ui
+    }
+
+    fn refresh_disk(&mut self) {
+        self.installed = crate::plugin_updates::installed_versions();
+        self.pending = crate::plugin_updates::pending_versions();
+        self.removing = crate::plugin_updates::pending_removals();
     }
 }
 
@@ -475,6 +486,14 @@ fn hover_bg() -> COLORREF {
     }
 }
 
+fn danger_bg() -> COLORREF {
+    if theme::is_dark() {
+        rgb(64, 36, 38)
+    } else {
+        rgb(254, 236, 236)
+    }
+}
+
 fn group_bg() -> COLORREF {
     if theme::is_dark() {
         rgb(35, 39, 46)
@@ -596,8 +615,7 @@ pub fn open() {
             state.focus_row = 0;
             state.hovered = None;
             state.keyboard = false;
-            state.plugin_ui.installed = crate::plugin_updates::installed_versions();
-            state.plugin_ui.pending = crate::plugin_updates::pending_versions();
+            state.plugin_ui.refresh_disk();
             state.plugin_scroll = 0;
             state.plugin_scroll_max = 0;
             state.plugin_scroll_drag = None;
@@ -1008,6 +1026,22 @@ fn show_settings_message(title: &str, body: &str, error: bool) {
     }
 }
 
+fn confirm_settings_message(title: &str, body: &str) -> bool {
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let body: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = with_state(|state| state.hwnd).unwrap_or_default();
+    let parent = (!hwnd.0.is_null()).then_some(hwnd);
+    let answer = unsafe {
+        MessageBoxW(
+            parent,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
 fn ensure_plugins_checked() {
     let should_check = with_state(|state| {
         state.page == Page::Plugins
@@ -1115,6 +1149,109 @@ fn trigger_plugin_action(index: usize) {
             },
         );
     });
+}
+
+fn trigger_plugin_uninstall(index: usize) {
+    let Some((hwnd, plugin, current, formats)) = with_state(|state| {
+        if state.plugin_ui.active.is_some() {
+            return None;
+        }
+        let plugin = state.plugin_ui.plugins.get(index)?.clone();
+        if plugin.bundled || state.plugin_ui.removing.contains(&plugin.id) {
+            return None;
+        }
+        let current = state.plugin_ui.installed.get(&plugin.id)?.clone();
+        let formats = plugin.formats.clone();
+        Some((state.hwnd, plugin, current, formats))
+    })
+    .flatten() else {
+        return;
+    };
+    if hwnd.0.is_null() {
+        return;
+    }
+    let formats_text = if formats.is_empty() {
+        "由插件清单提供".to_string()
+    } else {
+        formats.clone()
+    };
+    let body = format!(
+        "确定要卸载插件「{}」吗？\n\n当前版本：v{}\n支持格式：{}\n\n卸载后可在「插件」页重新安装；已经加载到内存中的插件会在重启 peekrs 后完全移除。",
+        plugin.name, current, formats_text
+    );
+    if !confirm_settings_message("卸载插件", &body) {
+        return;
+    }
+    with_state_mut(|state| {
+        state.plugin_ui.notes.remove(&plugin.id);
+        state.hovered = None;
+        state.keyboard = false;
+    });
+    let result = crate::plugin_updates::uninstall_plugin(&plugin.id);
+    let mut popup: Option<(String, String, bool)> = None;
+    with_state_mut(|state| {
+        state.plugin_ui.refresh_disk();
+        match &result {
+            Ok(crate::plugin_updates::UninstallResult::Removed) => {
+                state
+                    .plugin_ui
+                    .notes
+                    .insert(plugin.id.clone(), PluginNote::Ok("已卸载".to_string()));
+                popup = Some((
+                    "插件已卸载".to_string(),
+                    format!(
+                        "插件「{}」已卸载，文件已从本机移除。\n\n以后仍可在「插件」页重新安装。",
+                        plugin.name
+                    ),
+                    false,
+                ));
+            }
+            Ok(crate::plugin_updates::UninstallResult::PendingRestart) => {
+                state.plugin_ui.notes.insert(
+                    plugin.id.clone(),
+                    PluginNote::Ok("已卸载，重启 peekrs 后生效".to_string()),
+                );
+                popup = Some((
+                    "插件已卸载".to_string(),
+                    format!(
+                        "插件「{}」已卸载。\n\n重启 peekrs 后完成移除，之后按空格将不再由该插件预览：{}",
+                        plugin.name, formats_text
+                    ),
+                    false,
+                ));
+            }
+            Err(message) => {
+                state
+                    .plugin_ui
+                    .notes
+                    .insert(plugin.id.clone(), PluginNote::Error(message.clone()));
+                popup = Some((
+                    "插件卸载失败".to_string(),
+                    format!("插件「{}」卸载失败：\n\n{message}", plugin.name),
+                    true,
+                ));
+            }
+        }
+        state.hovered = None;
+    });
+    crate::log::write(&format!(
+        "设置：卸载插件 {} v{} -> {}",
+        plugin.name,
+        current,
+        match &result {
+            Ok(crate::plugin_updates::UninstallResult::Removed) => "已移除".to_string(),
+            Ok(crate::plugin_updates::UninstallResult::PendingRestart) => {
+                "等待重启移除".to_string()
+            }
+            Err(error) => format!("失败：{error}"),
+        }
+    ));
+    if let Some((title, body, error)) = popup {
+        show_settings_message(&title, &body, error);
+    }
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
 }
 
 fn reset_defaults() {
@@ -1437,6 +1574,10 @@ unsafe extern "system" fn wndproc(
                         trigger_plugin_action(index);
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
+                    Hit::PluginUninstall(index) => {
+                        trigger_plugin_uninstall(index);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                     Hit::PluginScrollbar => {
                         let started = with_state_mut(|state| {
                             if state.plugin_scroll_max <= 0 {
@@ -1627,8 +1768,7 @@ unsafe extern "system" fn wndproc(
                             state.plugin_ui.check_error = Some(error);
                         }
                     }
-                    state.plugin_ui.installed = crate::plugin_updates::installed_versions();
-                    state.plugin_ui.pending = crate::plugin_updates::pending_versions();
+                    state.plugin_ui.refresh_disk();
                     state.hovered = None;
                 });
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1642,8 +1782,7 @@ unsafe extern "system" fn wndproc(
                 let mut popup: Option<(String, String, bool)> = None;
                 with_state_mut(|state| {
                     state.plugin_ui.active = None;
-                    state.plugin_ui.installed = crate::plugin_updates::installed_versions();
-                    state.plugin_ui.pending = crate::plugin_updates::pending_versions();
+                    state.plugin_ui.refresh_disk();
                     match &outcome.result {
                         Ok(crate::plugin_updates::InstallResult::Installed { version, loaded }) => {
                             if *loaded > 0 {
@@ -2421,6 +2560,8 @@ unsafe fn draw_plugin_item(
     let card_pad_y = scale(10, dpi);
     let badge_size = scale(32, dpi);
     let button_w = scale(84, dpi);
+    let secondary_w = scale(64, dpi);
+    let button_gap = scale(8, dpi);
     let button_h = scale(30, dpi);
     let title_h = scale(20, dpi);
     let hint_min_h = scale(16, dpi);
@@ -2429,15 +2570,17 @@ unsafe fn draw_plugin_item(
 
     let installed = plugin_ui.installed.get(&plugin.id);
     let pending = plugin_ui.pending.get(&plugin.id);
+    let removing = plugin_ui.removing.contains(&plugin.id);
     let asset = plugin_ui.assets.iter().find(|asset| asset.id == plugin.id);
     let latest = asset.map(|asset| asset.version.as_str());
     let active = !plugin.bundled && plugin_ui.active.as_deref() == Some(plugin.id.as_str());
+    let show_uninstall = !plugin.bundled && installed.is_some() && !active && !removing;
 
     let (button_label, button_enabled, primary) = if plugin.bundled {
         ("", false, false)
     } else if active {
         ("处理中…", false, false)
-    } else if pending.is_some() {
+    } else if removing || pending.is_some() {
         ("等待重启", false, false)
     } else if let Some(asset) = asset {
         let label = match installed {
@@ -2456,6 +2599,11 @@ unsafe fn draw_plugin_item(
         format!("v{} · 随主程序内置", env!("CARGO_PKG_VERSION"))
     } else if active {
         "正在下载、校验并安装…".to_string()
+    } else if removing {
+        match installed {
+            Some(current) => format!("v{current} · 重启后卸载"),
+            None => "等待重启卸载".to_string(),
+        }
     } else if let Some(version) = pending {
         format!("v{version} 已就绪，重启后生效")
     } else {
@@ -2474,7 +2622,12 @@ unsafe fn draw_plugin_item(
     let text_right = if plugin.bundled {
         right - card_pad_x
     } else {
-        right - card_pad_x - button_w - scale(10, dpi)
+        let buttons_w = if show_uninstall {
+            button_w + button_gap + secondary_w
+        } else {
+            button_w
+        };
+        right - card_pad_x - buttons_w - scale(10, dpi)
     };
     let text_w = (text_right - text_left).max(scale(80, dpi));
     let formats_text = if plugin.formats.is_empty() {
@@ -2501,17 +2654,14 @@ unsafe fn draw_plugin_item(
         right,
         bottom: top + card_h,
     };
-    let card_bg = if active || pending.is_some() {
-        active_bg()
-    } else {
-        group_bg()
-    };
+    let waiting = active || pending.is_some() || removing;
+    let card_bg = if waiting { active_bg() } else { group_bg() };
     fill_round_rect(hdc, &card, scale(10, dpi), card_bg);
     stroke_round_rect(
         hdc,
         &card,
         scale(10, dpi),
-        if active || pending.is_some() {
+        if waiting {
             palette.accent
         } else {
             palette.rule
@@ -2526,7 +2676,7 @@ unsafe fn draw_plugin_item(
         right: left + card_pad_x + badge_size,
         bottom: top + (card_h - badge_size) / 2 + badge_size,
     };
-    let solid_badge = plugin.bundled || installed.is_some();
+    let solid_badge = plugin.bundled || installed.is_some() || removing;
     if solid_badge {
         fill_round_rect(hdc, &badge, scale(9, dpi), fill_accent());
     } else {
@@ -2578,7 +2728,7 @@ unsafe fn draw_plugin_item(
         &meta_text,
         &mut meta,
         fonts.hint,
-        if plugin.bundled || active || pending.is_some() {
+        if plugin.bundled || active || pending.is_some() || removing {
             palette.accent
         } else {
             palette.dim_fg
@@ -2625,7 +2775,7 @@ unsafe fn draw_plugin_item(
             right: right - card_pad_x,
             bottom: top + (card_h - button_h) / 2 + button_h,
         };
-        let hover = hovered == Some(Hit::PluginAction(index));
+        let hover = button_enabled && hovered == Some(Hit::PluginAction(index));
         let button_bg = if !button_enabled {
             group_bg()
         } else if primary {
@@ -2657,6 +2807,36 @@ unsafe fn draw_plugin_item(
         if button_enabled {
             if let Some(visible) = intersect_rect(&button, viewport) {
                 hits.push((Hit::PluginAction(index), visible));
+            }
+        }
+
+        if show_uninstall {
+            let secondary = RECT {
+                left: button.left - button_gap - secondary_w,
+                top: button.top,
+                right: button.left - button_gap,
+                bottom: button.bottom,
+            };
+            let hover = hovered == Some(Hit::PluginUninstall(index));
+            let secondary_bg = if hover { danger_bg() } else { group_bg() };
+            fill_round_rect(hdc, &secondary, scale(8, dpi), secondary_bg);
+            stroke_round_rect(
+                hdc,
+                &secondary,
+                scale(8, dpi),
+                if hover { error_fg() } else { palette.rule },
+            );
+            let mut secondary_text = secondary;
+            draw_text(
+                hdc,
+                "卸载",
+                &mut secondary_text,
+                fonts.body,
+                if hover { error_fg() } else { palette.body_fg },
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+            if let Some(visible) = intersect_rect(&secondary, viewport) {
+                hits.push((Hit::PluginUninstall(index), visible));
             }
         }
     }
@@ -2847,7 +3027,7 @@ unsafe fn draw_plugins(
         (format!("检查更新失败：{error}"), error_fg())
     } else {
         (
-            "插件列表随官方插件发布自动更新；按需插件下载后校验 SHA-256 与 ABI 再安装。"
+            "插件列表随官方插件发布自动更新；按需插件下载后校验 SHA-256 与 ABI 再安装，可随时卸载。"
                 .to_string(),
             palette.dim_fg,
         )
@@ -2963,7 +3143,7 @@ unsafe fn draw_plugins(
         };
         draw_text(
             hdc,
-            "从官方 Release 下载，校验后安装",
+            "从官方 Release 下载，校验后安装，可随时卸载",
             &mut caption_hint,
             fonts.hint,
             palette.dim_fg,

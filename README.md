@@ -17,14 +17,14 @@ peekrs 是一个用 Rust 写的轻量文件预览器：核心直接操作 Win32 
 - **图片与设计稿**：PNG / JPEG / GIF / BMP / WebP / TIFF / ICO、PSD 合成图、EMF / WMF 图元文件、PDF 兼容的 AI，以及通过系统 WIC 解码的 HEIC / AVIF / JPEG XL 和常见相机 RAW；支持滚轮缩放、左键框选区域、右键拖动平移、右键菜单复制图片 / 选区，以及透明背景棋盘格。
 - **文本与文档**：纯文本、代码（语法高亮，含 JSONL / NDJSON）、Markdown、RTF（显示正文）、`.eml` / `.msg` 邮件、SRT / VTT / ASS / SSA 字幕（整理为时间轴）；支持左键选中复制、右键菜单复制 / 全选和文内 `Ctrl+F` 查找。
 - **表格与媒体**：CSV / TSV / PSV 表格视图；HTML / SVG、音频、视频通过 WebView2 插件渲染和播放。
-- **插件体系**：主程序只保留高频低依赖能力，其余格式按需装官方插件：`fonts`（TTF / OTF / TTC / OTC / WOFF / WOFF2 字体样张）、`ebook`（EPUB / FB2 / MOBI / AZW3 正文、CBZ / CBR 漫画缩略图总览）、`dxf`（二维 DXF 图纸）、`torrent`（种子摘要）、`web`（网页 / 表格 / SVG / 音视频）。插件包后缀 `.peekrs`；可在设置 →「插件」中查看版本、安装或更新官方插件，也可以把 `.peekrs` 放进资源管理器按空格确认安装；附带模板与《插件开发指南》。
+- **插件体系**：主程序只保留高频低依赖能力，其余格式按需装官方插件：`fonts`（TTF / OTF / TTC / OTC / WOFF / WOFF2 字体样张）、`ebook`（EPUB / FB2 / MOBI / AZW3 正文、CBZ / CBR 漫画缩略图总览）、`dxf`（二维 DXF 图纸）、`torrent`（种子摘要）、`web`（网页 / 表格 / SVG / 音视频）。插件包后缀 `.peekrs`；可在设置 →「插件」中查看版本、安装、更新或卸载官方插件，也可以把 `.peekrs` 放进资源管理器按空格确认安装；附带模板与《插件开发指南》。
 - **设置与系统集成**：托盘设置页可调预览键、方向键跟随、失焦保持打开、图片缩放上限、预览窗口大小、外观模式、开机自启、Office 预热，并管理官方插件；支持高 DPI、深浅色主题、启动提示、单实例和检查更新（只提示 / 下载到桌面，不自动安装）。
 
 ## 官方插件
 
 主程序 Release 只包含便携版和安装包；插件包在单独的 [插件 Release](https://github.com/Jonah-77/peekrs/releases/tag/plugins-v1.0.0)（`plugins-v*` 标签）发布。插件按依赖、体积和常用程度分为两类。
 
-插件包统一使用 `.peekrs` 后缀。推荐在 peekrs 的「设置 → 插件」页检查并安装可自选插件：程序只读取 `Jonah-77/peekrs` 的官方 `plugins-v*` Release，下载后校验 SHA-256、清单、id、版本、ABI 与目录结构；首次安装会立即加载生效，已安装插件的更新或重新安装会先保存到待更新目录，重启 peekrs 时自动替换。也可以手动下载 `.peekrs`，在资源管理器选中按空格，确认卡片信息后按 Enter 或点击「安装插件」；手动覆盖已安装插件前请先退出 peekrs。
+插件包统一使用 `.peekrs` 后缀。推荐在 peekrs 的「设置 → 插件」页检查并安装可自选插件：程序只读取 `Jonah-77/peekrs` 的官方 `plugins-v*` Release，下载后校验 SHA-256、清单、id、版本、ABI 与目录结构；首次安装会立即加载生效，已安装插件的更新或重新安装会先保存到待更新目录，重启 peekrs 时自动替换；已安装的可选插件可直接卸载，已经加载的插件会在重启后删除其目录。也可以手动下载 `.peekrs`，在资源管理器选中按空格，确认卡片信息后按 Enter 或点击「安装插件」；手动覆盖已安装插件前请先退出 peekrs。
 
 ### 默认内置插件
 
@@ -101,7 +101,7 @@ plugins/README.md               官方插件列表与下载入口
 
 ### 插件包与开发文档
 
-在设置 →「插件」页可直接检查官方插件更新、安装可自选插件或重新安装已装插件；插件列表和总数由官方插件 Release 附带的 `plugins.json` 目录动态生成，仓库新增插件无需更新主程序，插件较多时页面可滚轮或拖动滚动条浏览。下载前只接受官方 `plugins-v*` Release 地址，并校验 SHA-256、清单、id、版本、ABI 与目录结构。也可在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，手动覆盖已安装插件前需要退出 peekrs。官方插件包通过单独的插件 Release 发布，资产附带 `plugins.json` 与 `SHA256SUMS.txt`，下载入口见上表与 [plugins/README.md](plugins/README.md)。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
+在设置 →「插件」页可直接检查官方插件更新、安装可自选插件、重新安装或卸载已装插件；插件列表和总数由官方插件 Release 附带的 `plugins.json` 目录动态生成，仓库新增插件无需更新主程序，插件较多时页面可滚轮或拖动滚动条浏览。下载前只接受官方 `plugins-v*` Release 地址，并校验 SHA-256、清单、id、版本、ABI 与目录结构；卸载会先请求确认，未加载的插件立即删除，正在运行的插件在下次启动时于加载插件前移除。也可在资源管理器选中 `.peekrs` 文件按空格，确认卡片上的信息后按 Enter 或点击「安装插件」；首次安装立即生效，安装成功会弹出提示框，手动覆盖已安装插件前需要退出 peekrs。官方插件包通过单独的插件 Release 发布，资产附带 `plugins.json` 与 `SHA256SUMS.txt`，下载入口见上表与 [plugins/README.md](plugins/README.md)。插件开发从 `templates/plugin-template` 开始，打包用 `pwsh .\scripts\pack-plugin.ps1 -Path <插件目录>`，完整说明见 [docs/plugin-development.md](docs/plugin-development.md)。
 
 新接手的维护者请先读 [docs/project-handoff.md](docs/project-handoff.md)。
 
@@ -123,7 +123,7 @@ plugins/README.md               官方插件列表与下载入口
 - 音视频和网页依赖 WebView2 运行时，播放格式取决于 WebView2 内置解码器。
 - 字体样张和电子书 / 漫画由官方 `.peekrs` 插件提供，不安装时对应文件只显示无法预览；电子书插件不支持带 DRM 或 HUFF/CDIC 压缩的 MOBI / AZW3，暂不支持 CHM；漫画插件只显示前 8 页的缩略图总览，不提供翻页阅读。
 - DXF 图纸由官方 `dxf` 可选插件提供，支持 ASCII 与二进制二维 DXF；暂不渲染 3D 实体（如 3DSOLID、REGION、MESH）、外部参照图片与部分复杂标注，遇到时会跳过并在底部状态栏提示；DWG 暂不支持。
-- 插件更新时 Windows 会锁定已加载的 DLL：在设置 →「插件」中更新或重新安装会保存到待更新目录，重启 peekrs 时自动替换；手动覆盖安装前需要先退出 peekrs。
+- 插件更新和卸载时 Windows 会锁定已加载的 DLL：在设置 →「插件」中更新或重新安装会保存到待更新目录，卸载会写入待移除标记，二者都在重启 peekrs 时自动生效；手动覆盖安装前需要先退出 peekrs。
 
 ## 插件与许可
 
