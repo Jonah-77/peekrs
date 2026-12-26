@@ -1,4 +1,6 @@
 id=web
+bundled=true
+catalog_order=2
 name=网页与媒体
 version=1.0.0
 author=Jonah-77

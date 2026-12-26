@@ -22,8 +22,14 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "plugin release tag $tag must look like plugins-vX.Y.Z"
           }
-          $manifests = Get-ChildItem plugins\*\package\manifest.txt -File
-          if ($manifests.Count -ne 5) { throw "expected 5 official plugin manifests, got $($manifests.Count)" }
+          $manifests = @(Get-ChildItem plugins\*\package\manifest.txt -File)
+          if ($manifests.Count -eq 0) { throw "no official plugin manifests found" }
+          foreach ($manifest in $manifests) {
+            $dir = Split-Path -Parent (Split-Path -Parent $manifest.FullName)
+            if (-not (Test-Path -LiteralPath (Join-Path $dir 'Cargo.toml'))) {
+              throw "plugin directory is missing Cargo.toml: $dir"
+            }
+          }
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -43,22 +49,29 @@ jobs:
       - name: Build plugin packages
         shell: pwsh
         run: |
-          foreach ($name in @('peekrs-plugin-fonts', 'peekrs-plugin-ebook', 'peekrs-plugin-torrent', 'peekrs-plugin-web', 'peekrs-plugin-dxf')) {
+          $manifests = @(Get-ChildItem plugins\*\package\manifest.txt -File)
+          foreach ($manifest in $manifests) {
+            $name = Split-Path -Leaf (Split-Path -Parent (Split-Path -Parent $manifest.FullName))
             ./scripts/pack-plugin.ps1 -Name $name
             if ($LASTEXITCODE -ne 0) { throw "plugin packaging failed: $name" }
           }
           $assets = @(Get-ChildItem dist\plugins\*.peekrs -File)
-          if ($assets.Count -ne 5) { throw "expected 5 plugin packages, got $($assets.Count)" }
+          if ($assets.Count -ne $manifests.Count) {
+            throw "expected $($manifests.Count) plugin packages, got $($assets.Count)"
+          }
 
-      - name: Generate plugin checksums
+      - name: Generate plugin catalog and checksums
         shell: pwsh
         run: |
+          ./scripts/build-plugin-catalog.ps1
+          if ($LASTEXITCODE -ne 0) { throw "plugin catalog generation failed" }
           $lines = Get-ChildItem dist\plugins\*.peekrs -File | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           }
           $lines | Set-Content -LiteralPath dist\plugins\SHA256SUMS.txt -Encoding ascii
           Get-Content -LiteralPath dist\plugins\SHA256SUMS.txt
+          Get-Content -LiteralPath dist\plugins\plugins.json
 
       - name: Publish plugin GitHub Release
         shell: pwsh
@@ -68,9 +81,9 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $version = $tag.Substring('plugins-v'.Length)
           $packages = @(Get-ChildItem dist\plugins\*.peekrs -File | ForEach-Object FullName)
-          if ($packages.Count -ne 5) { throw "expected 5 plugin packages, got $($packages.Count)" }
-          $assets = @($packages + (Join-Path $PWD 'dist\plugins\SHA256SUMS.txt'))
-          if ($assets.Count -ne 6) { throw "expected 5 plugin packages and checksums" }
+          if ($packages.Count -eq 0) { throw "no plugin packages built" }
+          $assets = @($packages + (Join-Path $PWD 'dist\plugins\SHA256SUMS.txt') + (Join-Path $PWD 'dist\plugins\plugins.json'))
+          if ($assets.Count -ne $packages.Count + 2) { throw "plugin release assets are incomplete" }
 
           $notes = Join-Path $PWD "docs\release-notes\$tag.md"
           $title = "peekrs plugins $version"

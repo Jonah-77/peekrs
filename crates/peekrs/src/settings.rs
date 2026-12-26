@@ -20,17 +20,19 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetStockObject,
-    GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, ScreenToClient, SelectObject,
-    SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, DEFAULT_GUI_FONT, DRAW_TEXT_FORMAT,
-    DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, HBRUSH,
-    HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    GetTextExtentPoint32W, IntersectClipRect, InvalidateRect, MonitorFromPoint, RestoreDC, SaveDC,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY,
+    DEFAULT_GUI_FONT, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
+    VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -41,9 +43,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTCOLOR, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
     SM_CXSMICON, SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX,
-    WS_SYSMENU,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 use crate::config::{self, TriggerKey};
@@ -61,6 +63,7 @@ const CARD_RADIUS: i32 = 12;
 // exposes it under Win32_UI_Controls, which this binary does not otherwise
 // pull in.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_APP_CHECK_DONE: u32 = 0x8001;
 const WM_APP_DOWNLOAD_DONE: u32 = 0x8002;
 const WM_APP_PLUGIN_CHECK_DONE: u32 = 0x8003;
@@ -145,7 +148,9 @@ enum Hit {
     Option(Choice),
     CheckUpdate,
     CheckPlugins,
-    PluginAction(&'static str),
+    PluginAction(usize),
+    PluginScrollbar,
+    PluginScrollTrack,
     RepoLink,
     ResetDefaults,
     OpenLogs,
@@ -265,12 +270,13 @@ struct PluginUi {
     checked: bool,
     checking: bool,
     latest_version: Option<String>,
+    plugins: Vec<crate::plugin_updates::PluginInfo>,
     assets: Vec<crate::plugin_updates::PluginAsset>,
     check_error: Option<String>,
     installed: HashMap<String, String>,
     pending: HashMap<String, String>,
-    active: Option<&'static str>,
-    notes: HashMap<&'static str, PluginNote>,
+    active: Option<String>,
+    notes: HashMap<String, PluginNote>,
 }
 
 impl PluginUi {
@@ -279,6 +285,7 @@ impl PluginUi {
             checked: false,
             checking: false,
             latest_version: None,
+            plugins: crate::plugin_updates::fallback_plugins(),
             assets: Vec::new(),
             check_error: None,
             installed: crate::plugin_updates::installed_versions(),
@@ -294,10 +301,19 @@ struct PluginCheckOutcome {
 }
 
 struct PluginActionOutcome {
-    id: &'static str,
-    name: &'static str,
-    formats: &'static str,
+    id: String,
+    name: String,
+    formats: String,
     result: Result<crate::plugin_updates::InstallResult, String>,
+}
+
+#[derive(Clone, Copy)]
+struct PluginScrollMetrics {
+    scroll: i32,
+    max_scroll: i32,
+    viewport: RECT,
+    track: RECT,
+    thumb: RECT,
 }
 
 struct Row {
@@ -328,6 +344,12 @@ struct SettingsState {
     hits: Vec<(Hit, RECT)>,
     update_ui: UpdateUi,
     plugin_ui: PluginUi,
+    plugin_scroll: i32,
+    plugin_scroll_max: i32,
+    plugin_viewport: RECT,
+    plugin_scrollbar: RECT,
+    plugin_scrollbar_thumb: RECT,
+    plugin_scroll_drag: Option<(i32, i32)>,
     diagnostic_note: Option<&'static str>,
 }
 
@@ -554,6 +576,12 @@ pub fn open() {
                     hits: Vec::new(),
                     update_ui: UpdateUi::Idle,
                     plugin_ui: PluginUi::load(),
+                    plugin_scroll: 0,
+                    plugin_scroll_max: 0,
+                    plugin_viewport: RECT::default(),
+                    plugin_scrollbar: RECT::default(),
+                    plugin_scrollbar_thumb: RECT::default(),
+                    plugin_scroll_drag: None,
                     diagnostic_note: None,
                 });
             });
@@ -570,6 +598,9 @@ pub fn open() {
             state.keyboard = false;
             state.plugin_ui.installed = crate::plugin_updates::installed_versions();
             state.plugin_ui.pending = crate::plugin_updates::pending_versions();
+            state.plugin_scroll = 0;
+            state.plugin_scroll_max = 0;
+            state.plugin_scroll_drag = None;
         });
         if current_dpi != layout.dpi {
             if let Some(old) = with_state_mut(|state| {
@@ -599,10 +630,17 @@ pub fn open() {
 }
 
 fn hide() {
-    with_state(|state| unsafe {
+    let was_dragging = with_state_mut(|state| unsafe {
         let _ = KillTimer(Some(state.hwnd), UPDATE_TIMER_ID);
         let _ = ShowWindow(state.hwnd, SW_HIDE);
-    });
+        state.plugin_scroll_drag.take().is_some()
+    })
+    .unwrap_or(false);
+    if was_dragging {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
 }
 
 /// Keeps the native caption bar in step with the app palette.
@@ -1020,26 +1058,23 @@ fn trigger_plugin_check() {
     });
 }
 
-fn trigger_plugin_action(id: &'static str) {
-    let Some((hwnd, asset, already_installed)) = with_state(|state| {
+fn trigger_plugin_action(index: usize) {
+    let Some((hwnd, plugin, asset, already_installed)) = with_state(|state| {
         if state.plugin_ui.checking || state.plugin_ui.active.is_some() {
             return None;
         }
-        if state.plugin_ui.pending.contains_key(id) {
-            return None;
-        }
-        let plugin = crate::plugin_updates::official_plugin(id)?;
-        if plugin.bundled {
+        let plugin = state.plugin_ui.plugins.get(index)?.clone();
+        if plugin.bundled || state.plugin_ui.pending.contains_key(&plugin.id) {
             return None;
         }
         let asset = state
             .plugin_ui
             .assets
             .iter()
-            .find(|asset| asset.id == id)?
+            .find(|asset| asset.id == plugin.id)?
             .clone();
-        let already_installed = state.plugin_ui.installed.contains_key(id);
-        Some((state.hwnd, asset, already_installed))
+        let already_installed = state.plugin_ui.installed.contains_key(&plugin.id);
+        Some((state.hwnd, plugin, asset, already_installed))
     })
     .flatten() else {
         return;
@@ -1047,12 +1082,10 @@ fn trigger_plugin_action(id: &'static str) {
     if hwnd.0.is_null() {
         return;
     }
-    let Some(plugin) = crate::plugin_updates::official_plugin(id) else {
-        return;
-    };
+    let id = plugin.id.clone();
     with_state_mut(|state| {
-        state.plugin_ui.active = Some(id);
-        state.plugin_ui.notes.remove(id);
+        state.plugin_ui.active = Some(id.clone());
+        state.plugin_ui.notes.remove(&id);
         state.hovered = None;
         state.keyboard = false;
     });
@@ -1068,13 +1101,14 @@ fn trigger_plugin_action(id: &'static str) {
     ));
     let window = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let result = crate::plugin_updates::download_and_install(id, &asset, already_installed);
+        let result =
+            crate::plugin_updates::download_and_install(&plugin, &asset, already_installed);
         let target = HWND(window as *mut c_void);
         post_to_settings(
             target,
             WM_APP_PLUGIN_ACTION_DONE,
             PluginActionOutcome {
-                id,
+                id: plugin.id,
                 name: plugin.name,
                 formats: plugin.formats,
                 result,
@@ -1283,6 +1317,26 @@ unsafe extern "system" fn wndproc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let dragging = with_state_mut(|state| {
+                let (start_y, start_scroll) = state.plugin_scroll_drag?;
+                let track_h = (state.plugin_scrollbar.bottom - state.plugin_scrollbar.top).max(1);
+                let thumb_h =
+                    (state.plugin_scrollbar_thumb.bottom - state.plugin_scrollbar_thumb.top).max(1);
+                let travel = (track_h - thumb_h).max(1) as i64;
+                let max_scroll = state.plugin_scroll_max.max(0) as i64;
+                let next = (start_scroll as i64 + ((y - start_y) as i64 * max_scroll) / travel)
+                    .clamp(0, max_scroll) as i32;
+                let changed = next != state.plugin_scroll;
+                state.plugin_scroll = next;
+                Some(changed)
+            })
+            .flatten();
+            if let Some(changed) = dragging {
+                if changed {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
             let hit = with_state(|state| hit_at(state, x, y)).flatten();
             let changed = with_state_mut(|state| {
                 let changed = state.hovered != hit || state.keyboard;
@@ -1321,7 +1375,9 @@ unsafe extern "system" fn wndproc(
                 let _ = GetCursorPos(&mut point);
                 let _ = ScreenToClient(hwnd, &mut point);
                 let hit = with_state(|state| hit_at(state, point.x, point.y)).flatten();
-                if hit.is_some() {
+                if hit.is_some_and(|hit| {
+                    !matches!(hit, Hit::PluginScrollbar | Hit::PluginScrollTrack)
+                }) {
                     if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
                         let _ = SetCursor(Some(cursor));
                     }
@@ -1343,6 +1399,9 @@ unsafe extern "system" fn wndproc(
                             state.keyboard = false;
                             state.hovered = Some(hit);
                             state.diagnostic_note = None;
+                            state.plugin_scroll = 0;
+                            state.plugin_scroll_max = 0;
+                            state.plugin_scroll_drag = None;
                         });
                         ensure_plugins_checked();
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1374,9 +1433,46 @@ unsafe extern "system" fn wndproc(
                         trigger_plugin_check();
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
-                    Hit::PluginAction(id) => {
-                        trigger_plugin_action(id);
+                    Hit::PluginAction(index) => {
+                        trigger_plugin_action(index);
                         let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    Hit::PluginScrollbar => {
+                        let started = with_state_mut(|state| {
+                            if state.plugin_scroll_max <= 0 {
+                                return false;
+                            }
+                            state.plugin_scroll_drag = Some((y, state.plugin_scroll));
+                            state.hovered = Some(hit);
+                            true
+                        })
+                        .unwrap_or(false);
+                        if started {
+                            let _ = SetCapture(hwnd);
+                        }
+                    }
+                    Hit::PluginScrollTrack => {
+                        let changed = with_state_mut(|state| {
+                            if state.plugin_scroll_max <= 0 {
+                                return false;
+                            }
+                            let page = (state.plugin_viewport.bottom - state.plugin_viewport.top)
+                                * 85
+                                / 100;
+                            let thumb_mid = (state.plugin_scrollbar_thumb.top
+                                + state.plugin_scrollbar_thumb.bottom)
+                                / 2;
+                            let delta = if y < thumb_mid { -page } else { page };
+                            let next =
+                                (state.plugin_scroll + delta).clamp(0, state.plugin_scroll_max);
+                            let changed = next != state.plugin_scroll;
+                            state.plugin_scroll = next;
+                            changed
+                        })
+                        .unwrap_or(false);
+                        if changed {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
                     }
                     Hit::RepoLink => {
                         open_repo();
@@ -1406,6 +1502,43 @@ unsafe extern "system" fn wndproc(
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let was_dragging =
+                with_state_mut(|state| state.plugin_scroll_drag.take().is_some()).unwrap_or(false);
+            if was_dragging {
+                let _ = ReleaseCapture();
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with_state_mut(|state| {
+                state.plugin_scroll_drag = None;
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let changed = with_state_mut(|state| {
+                if state.page != Page::Plugins || state.plugin_scroll_max <= 0 {
+                    return false;
+                }
+                let step = (delta * scale(72, state.dpi)) / 120;
+                let amount = if step == 0 && delta != 0 {
+                    delta.signum() * scale(8, state.dpi).max(1)
+                } else {
+                    step
+                };
+                let next = (state.plugin_scroll - amount).clamp(0, state.plugin_scroll_max);
+                let changed = next != state.plugin_scroll;
+                state.plugin_scroll = next;
+                changed
+            })
+            .unwrap_or(false);
+            if changed {
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             LRESULT(0)
         }
@@ -1486,6 +1619,7 @@ unsafe extern "system" fn wndproc(
                     match outcome.result {
                         Ok(release) => {
                             state.plugin_ui.latest_version = Some(release.version);
+                            state.plugin_ui.plugins = release.plugins;
                             state.plugin_ui.assets = release.assets;
                             state.plugin_ui.check_error = None;
                         }
@@ -1517,7 +1651,7 @@ unsafe extern "system" fn wndproc(
                                 state
                                     .plugin_ui
                                     .notes
-                                    .insert(outcome.id, PluginNote::Ok(note));
+                                    .insert(outcome.id.clone(), PluginNote::Ok(note));
                                 popup = Some((
                                     "插件安装成功".to_string(),
                                     format!(
@@ -1531,7 +1665,7 @@ unsafe extern "system" fn wndproc(
                                 state
                                     .plugin_ui
                                     .notes
-                                    .insert(outcome.id, PluginNote::Ok(note));
+                                    .insert(outcome.id.clone(), PluginNote::Ok(note));
                                 popup = Some((
                                     "插件安装成功".to_string(),
                                     format!(
@@ -1548,7 +1682,7 @@ unsafe extern "system" fn wndproc(
                             state
                                 .plugin_ui
                                 .notes
-                                .insert(outcome.id, PluginNote::Ok(note));
+                                .insert(outcome.id.clone(), PluginNote::Ok(note));
                             popup = Some((
                                 "插件更新已准备好".to_string(),
                                 format!(
@@ -1562,7 +1696,7 @@ unsafe extern "system" fn wndproc(
                             state
                                 .plugin_ui
                                 .notes
-                                .insert(outcome.id, PluginNote::Error(message.clone()));
+                                .insert(outcome.id.clone(), PluginNote::Error(message.clone()));
                             popup = Some((
                                 "插件操作失败".to_string(),
                                 format!("插件「{}」处理失败：\n\n{message}", outcome.name),
@@ -1681,10 +1815,56 @@ fn handle_key(hwnd: HWND, key: u16) {
             state.keyboard = true;
             state.hovered = None;
             state.diagnostic_note = None;
+            state.plugin_scroll = 0;
+            state.plugin_scroll_max = 0;
+            state.plugin_scroll_drag = None;
         });
         ensure_plugins_checked();
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        return;
+    }
+
+    if page == Page::Plugins {
+        let scroll_delta = match key {
+            k if k == VK_HOME.0 => Some(i32::MIN),
+            k if k == VK_END.0 => Some(i32::MAX),
+            k if k == VK_PRIOR.0 => Some(-1),
+            k if k == VK_NEXT.0 => Some(1),
+            k if k == VK_UP.0 => Some(-2),
+            k if k == VK_DOWN.0 => Some(2),
+            _ => None,
+        };
+        if let Some(direction) = scroll_delta {
+            let changed = with_state_mut(|state| {
+                if state.plugin_scroll_max <= 0 {
+                    return false;
+                }
+                let page_step = ((state.plugin_viewport.bottom - state.plugin_viewport.top) * 85
+                    / 100)
+                    .max(scale(40, state.dpi));
+                let next = match direction {
+                    i32::MIN => 0,
+                    i32::MAX => state.plugin_scroll_max,
+                    -1 => state.plugin_scroll - page_step,
+                    1 => state.plugin_scroll + page_step,
+                    -2 => state.plugin_scroll - scale(36, state.dpi),
+                    2 => state.plugin_scroll + scale(36, state.dpi),
+                    _ => state.plugin_scroll,
+                }
+                .clamp(0, state.plugin_scroll_max);
+                let changed = next != state.plugin_scroll;
+                state.plugin_scroll = next;
+                state.keyboard = true;
+                changed
+            })
+            .unwrap_or(false);
+            if changed {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
         }
         return;
     }
@@ -1750,6 +1930,7 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
         fonts,
         update_ui,
         plugin_ui,
+        plugin_scroll,
         diagnostic_note,
     )) = with_state(|state| {
         (
@@ -1761,6 +1942,7 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
             state.fonts,
             state.update_ui.clone(),
             state.plugin_ui.clone(),
+            state.plugin_scroll,
             state.diagnostic_note,
         )
     })
@@ -1939,10 +2121,30 @@ unsafe fn draw_client(hwnd: HWND, hdc: HDC) {
     } else if page == Page::Help {
         draw_help(hdc, &fonts, dpi, card_left, card_top, card_right, palette);
     } else if page == Page::Plugins {
-        draw_plugins(
-            hdc, &fonts, dpi, card_left, card_top, card_right, palette, hovered, &plugin_ui,
+        let metrics = draw_plugins(
+            hdc,
+            &fonts,
+            dpi,
+            card_left,
+            card_top,
+            card_right,
+            palette,
+            hovered,
+            &plugin_ui,
+            plugin_scroll,
             &mut hits,
         );
+        let scroll_changed = metrics.scroll != plugin_scroll;
+        with_state_mut(|state| {
+            state.plugin_scroll = metrics.scroll;
+            state.plugin_scroll_max = metrics.max_scroll;
+            state.plugin_viewport = metrics.viewport;
+            state.plugin_scrollbar = metrics.track;
+            state.plugin_scrollbar_thumb = metrics.thumb;
+        });
+        if scroll_changed {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
     } else {
         let page_rows = rows(page);
         let action_h = scale(64, dpi);
@@ -2187,6 +2389,281 @@ unsafe fn layout_segments(
     rects
 }
 
+fn intersect_rect(a: &RECT, b: &RECT) -> Option<RECT> {
+    let rect = RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    };
+    (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_plugin_item(
+    hdc: HDC,
+    fonts: &Fonts,
+    dpi: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    viewport: &RECT,
+    palette: &theme::Palette,
+    hovered: Option<Hit>,
+    plugin_ui: &PluginUi,
+    index: usize,
+    hits: &mut Vec<(Hit, RECT)>,
+) -> i32 {
+    let Some(plugin) = plugin_ui.plugins.get(index) else {
+        return 0;
+    };
+    let card_pad_x = scale(12, dpi);
+    let card_pad_y = scale(10, dpi);
+    let badge_size = scale(32, dpi);
+    let button_w = scale(84, dpi);
+    let button_h = scale(30, dpi);
+    let title_h = scale(20, dpi);
+    let hint_min_h = scale(16, dpi);
+    let line_gap = scale(2, dpi);
+    let item_gap = scale(6, dpi);
+
+    let installed = plugin_ui.installed.get(&plugin.id);
+    let pending = plugin_ui.pending.get(&plugin.id);
+    let asset = plugin_ui.assets.iter().find(|asset| asset.id == plugin.id);
+    let latest = asset.map(|asset| asset.version.as_str());
+    let active = !plugin.bundled && plugin_ui.active.as_deref() == Some(plugin.id.as_str());
+
+    let (button_label, button_enabled, primary) = if plugin.bundled {
+        ("", false, false)
+    } else if active {
+        ("处理中…", false, false)
+    } else if pending.is_some() {
+        ("等待重启", false, false)
+    } else if let Some(asset) = asset {
+        let label = match installed {
+            None => "安装",
+            Some(current) if crate::update::is_newer(&asset.version, current) => "更新",
+            Some(_) => "重新安装",
+        };
+        (label, true, true)
+    } else if plugin_ui.checking {
+        ("检查中…", false, false)
+    } else {
+        ("不可用", false, false)
+    };
+
+    let meta_text = if plugin.bundled {
+        format!("v{} · 随主程序内置", env!("CARGO_PKG_VERSION"))
+    } else if active {
+        "正在下载、校验并安装…".to_string()
+    } else if let Some(version) = pending {
+        format!("v{version} 已就绪，重启后生效")
+    } else {
+        match (installed, latest) {
+            (Some(current), Some(latest)) if crate::update::is_newer(latest, current) => {
+                format!("v{current} · 可更新至 v{latest}")
+            }
+            (Some(current), Some(_)) => format!("v{current} · 已是最新"),
+            (Some(current), None) => format!("v{current} · 已安装"),
+            (None, Some(latest)) => format!("未安装 · 最新 v{latest}"),
+            (None, None) => "未安装 · 尚未检查更新".to_string(),
+        }
+    };
+
+    let text_left = left + card_pad_x + badge_size + scale(10, dpi);
+    let text_right = if plugin.bundled {
+        right - card_pad_x
+    } else {
+        right - card_pad_x - button_w - scale(10, dpi)
+    };
+    let text_w = (text_right - text_left).max(scale(80, dpi));
+    let formats_text = if plugin.formats.is_empty() {
+        "格式由插件清单提供".to_string()
+    } else {
+        format!("支持 {}", plugin.formats)
+    };
+    let formats_h = measure_wrapped_height(hdc, &formats_text, fonts.hint, text_w).max(hint_min_h);
+    let (description_text, description_color) = match plugin_ui.notes.get(&plugin.id) {
+        Some(PluginNote::Ok(message)) => (message.as_str(), success_fg()),
+        Some(PluginNote::Error(message)) => (message.as_str(), error_fg()),
+        None => (plugin.description.as_str(), palette.dim_fg),
+    };
+    let description_h = if description_text.is_empty() {
+        hint_min_h
+    } else {
+        measure_wrapped_height(hdc, description_text, fonts.hint, text_w).max(hint_min_h)
+    };
+    let text_h = title_h + line_gap + formats_h + line_gap + description_h;
+    let card_h = (card_pad_y + text_h.max(badge_size) + card_pad_y).max(scale(80, dpi));
+    let card = RECT {
+        left,
+        top,
+        right,
+        bottom: top + card_h,
+    };
+    let card_bg = if active || pending.is_some() {
+        active_bg()
+    } else {
+        group_bg()
+    };
+    fill_round_rect(hdc, &card, scale(10, dpi), card_bg);
+    stroke_round_rect(
+        hdc,
+        &card,
+        scale(10, dpi),
+        if active || pending.is_some() {
+            palette.accent
+        } else {
+            palette.rule
+        },
+    );
+
+    // Letter badge: solid blue for bundled or installed plugins, soft for ones
+    // that still need to be installed.
+    let badge = RECT {
+        left: left + card_pad_x,
+        top: top + (card_h - badge_size) / 2,
+        right: left + card_pad_x + badge_size,
+        bottom: top + (card_h - badge_size) / 2 + badge_size,
+    };
+    let solid_badge = plugin.bundled || installed.is_some();
+    if solid_badge {
+        fill_round_rect(hdc, &badge, scale(9, dpi), fill_accent());
+    } else {
+        fill_round_rect(hdc, &badge, scale(9, dpi), active_bg());
+        stroke_round_rect(hdc, &badge, scale(9, dpi), palette.rule);
+    }
+    let initial = plugin
+        .name
+        .chars()
+        .next()
+        .and_then(|ch| ch.to_uppercase().next())
+        .unwrap_or('P')
+        .to_string();
+    let mut initial_rect = badge;
+    draw_text(
+        hdc,
+        &initial,
+        &mut initial_rect,
+        fonts.section,
+        if solid_badge { WHITE } else { palette.accent },
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+
+    let text_top = top + ((card_h - text_h) / 2).max(card_pad_y);
+    let name_w = measure_text(hdc, &plugin.name, fonts.section);
+    let mut title = RECT {
+        left: text_left,
+        top: text_top,
+        right: (text_left + name_w + scale(4, dpi)).min(text_right),
+        bottom: text_top + title_h,
+    };
+    draw_text(
+        hdc,
+        &plugin.name,
+        &mut title,
+        fonts.section,
+        palette.title_fg,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    let meta_left = (text_left + name_w + scale(10, dpi)).min(text_right);
+    let mut meta = RECT {
+        left: meta_left,
+        top: text_top,
+        right: text_right,
+        bottom: text_top + title_h,
+    };
+    draw_text(
+        hdc,
+        &meta_text,
+        &mut meta,
+        fonts.hint,
+        if plugin.bundled || active || pending.is_some() {
+            palette.accent
+        } else {
+            palette.dim_fg
+        },
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+
+    let formats_top = text_top + title_h + line_gap;
+    let mut formats = RECT {
+        left: text_left,
+        top: formats_top,
+        right: text_right,
+        bottom: formats_top + formats_h,
+    };
+    draw_text(
+        hdc,
+        &formats_text,
+        &mut formats,
+        fonts.hint,
+        palette.body_fg,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+    );
+
+    let description_top = formats_top + formats_h + line_gap;
+    let mut description = RECT {
+        left: text_left,
+        top: description_top,
+        right: text_right,
+        bottom: description_top + description_h,
+    };
+    draw_text(
+        hdc,
+        description_text,
+        &mut description,
+        fonts.hint,
+        description_color,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+    );
+
+    if !plugin.bundled {
+        let button = RECT {
+            left: right - card_pad_x - button_w,
+            top: top + (card_h - button_h) / 2,
+            right: right - card_pad_x,
+            bottom: top + (card_h - button_h) / 2 + button_h,
+        };
+        let hover = hovered == Some(Hit::PluginAction(index));
+        let button_bg = if !button_enabled {
+            group_bg()
+        } else if primary {
+            fill_accent()
+        } else if hover {
+            active_bg()
+        } else {
+            group_bg()
+        };
+        fill_round_rect(hdc, &button, scale(8, dpi), button_bg);
+        if !button_enabled {
+            stroke_round_rect(hdc, &button, scale(8, dpi), palette.rule);
+        }
+        let mut button_text = button;
+        draw_text(
+            hdc,
+            button_label,
+            &mut button_text,
+            fonts.body,
+            if !button_enabled {
+                palette.dim_fg
+            } else if primary {
+                WHITE
+            } else {
+                palette.body_fg
+            },
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        if button_enabled {
+            if let Some(visible) = intersect_rect(&button, viewport) {
+                hits.push((Hit::PluginAction(index), visible));
+            }
+        }
+    }
+
+    card_h + item_gap
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_plugins(
     hdc: HDC,
@@ -2198,9 +2675,11 @@ unsafe fn draw_plugins(
     palette: &theme::Palette,
     hovered: Option<Hit>,
     plugin_ui: &PluginUi,
+    scroll: i32,
     hits: &mut Vec<(Hit, RECT)>,
-) {
+) -> PluginScrollMetrics {
     let pad_x = scale(16, dpi);
+    let pad_y = scale(14, dpi);
     let card = RECT {
         left,
         top,
@@ -2213,13 +2692,11 @@ unsafe fn draw_plugins(
     let inner_left = left + pad_x;
     let inner_right = right - pad_x;
     let inner_w = inner_right - inner_left;
-    let row_pad_y = scale(10, dpi);
-    let title_h = scale(20, dpi);
-    let line_gap = scale(1, dpi);
-    let hint_min_h = scale(16, dpi);
-    let mut y = top + scale(14, dpi);
+    let hint_h = scale(16, dpi);
+    let check_h = scale(28, dpi);
 
-    // Header row: title, latest-version hint and the refresh button.
+    // Header: title, count badge, release status and refresh action.
+    let header_top = top + pad_y;
     let check_enabled = !plugin_ui.checking && plugin_ui.active.is_none();
     let check_label = if plugin_ui.checking {
         "检查中…"
@@ -2227,34 +2704,52 @@ unsafe fn draw_plugins(
         "检查更新"
     };
     let check_w = (measure_text(hdc, check_label, fonts.body) + scale(24, dpi)).max(scale(84, dpi));
-    let check_h = scale(28, dpi);
     let check_button = RECT {
         left: inner_right - check_w,
-        top: y,
+        top: header_top,
         right: inner_right,
-        bottom: y + check_h,
+        bottom: header_top + check_h,
     };
+
+    let heading_text = "官方插件";
+    let heading_w = measure_text(hdc, heading_text, fonts.section);
     let mut heading = RECT {
         left: inner_left,
-        top: y,
-        right: check_button.left - scale(10, dpi),
-        bottom: y + check_h,
+        top: header_top,
+        right: inner_left + heading_w + scale(4, dpi),
+        bottom: header_top + check_h,
     };
     draw_text(
         hdc,
-        "官方插件",
+        heading_text,
         &mut heading,
         fonts.section,
         palette.title_fg,
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
-    let heading_w = measure_text(hdc, "官方插件", fonts.section);
-    let mut status_rect = RECT {
-        left: inner_left + heading_w + scale(12, dpi),
-        top: y,
-        right: check_button.left - scale(10, dpi),
-        bottom: y + check_h,
+
+    let count_text = format!("{} 个插件", plugin_ui.plugins.len());
+    let count_w = measure_text(hdc, &count_text, fonts.hint) + scale(16, dpi);
+    let badge_h = scale(20, dpi);
+    let count_badge = RECT {
+        left: inner_left + heading_w + scale(8, dpi),
+        top: header_top + (check_h - badge_h) / 2,
+        right: (inner_left + heading_w + scale(8, dpi) + count_w).min(check_button.left),
+        bottom: header_top + (check_h - badge_h) / 2 + badge_h,
     };
+    if count_badge.right > count_badge.left {
+        fill_round_rect(hdc, &count_badge, badge_h / 2, active_bg());
+        let mut count_rect = count_badge;
+        draw_text(
+            hdc,
+            &count_text,
+            &mut count_rect,
+            fonts.hint,
+            palette.accent,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+    }
+
     let (status_text, status_color) = if plugin_ui.checking {
         ("正在检查官方插件发布…".to_string(), palette.accent)
     } else if let Some(error) = &plugin_ui.check_error {
@@ -2264,14 +2759,23 @@ unsafe fn draw_plugins(
     } else {
         ("尚未检查".to_string(), palette.dim_fg)
     };
-    draw_text(
-        hdc,
-        &status_text,
-        &mut status_rect,
-        fonts.hint,
-        status_color,
-        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-    );
+    let mut status_rect = RECT {
+        left: (count_badge.right + scale(10, dpi)).min(check_button.left),
+        top: header_top,
+        right: check_button.left - scale(10, dpi),
+        bottom: header_top + check_h,
+    };
+    if status_rect.right > status_rect.left {
+        draw_text(
+            hdc,
+            &status_text,
+            &mut status_rect,
+            fonts.hint,
+            status_color,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+
     let check_hover = hovered == Some(Hit::CheckPlugins);
     let check_bg = if !check_enabled {
         group_bg()
@@ -2300,375 +2804,205 @@ unsafe fn draw_plugins(
     if check_enabled {
         hits.push((Hit::CheckPlugins, check_button));
     }
-    y += check_h;
 
+    let bundled_total = plugin_ui
+        .plugins
+        .iter()
+        .filter(|plugin| plugin.bundled)
+        .count();
+    let optional_total = plugin_ui.plugins.len().saturating_sub(bundled_total);
+    let subtitle_text = format!(
+        "共 {} 个官方插件 · 随主程序内置 {} 个 · 按需安装 {} 个",
+        plugin_ui.plugins.len(),
+        bundled_total,
+        optional_total
+    );
+    let subtitle_top = header_top + check_h + scale(4, dpi);
+    let mut subtitle_rect = RECT {
+        left: inner_left,
+        top: subtitle_top,
+        right: inner_right,
+        bottom: subtitle_top + hint_h,
+    };
+    draw_text(
+        hdc,
+        &subtitle_text,
+        &mut subtitle_rect,
+        fonts.hint,
+        palette.dim_fg,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+
+    let header_bottom = subtitle_top + hint_h + scale(9, dpi);
     let header_line = RECT {
         left: inner_left,
-        top: y + scale(4, dpi),
+        top: header_bottom,
         right: inner_right,
-        bottom: y + scale(4, dpi) + 1,
+        bottom: header_bottom + 1,
     };
     fill_rect(hdc, &header_line, palette.rule);
-    y += scale(4, dpi) + 1 + scale(6, dpi);
-
-    // Section 1: bundled plugins, one clean list row per plugin.
-    let caption_h = scale(18, dpi);
-    let mut section = RECT {
-        left: inner_left,
-        top: y,
-        right: inner_right,
-        bottom: y + caption_h,
-    };
-    draw_text(
-        hdc,
-        "随主程序内置",
-        &mut section,
-        fonts.option,
-        palette.body_fg,
-        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-    );
-    let mut section_hint = RECT {
-        left: inner_left,
-        top: y,
-        right: inner_right,
-        bottom: y + caption_h,
-    };
-    draw_text(
-        hdc,
-        "随主程序一起更新，无需单独安装",
-        &mut section_hint,
-        fonts.hint,
-        palette.dim_fg,
-        DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-    );
-    y += caption_h + scale(2, dpi);
-
-    let bundled_count = crate::plugin_updates::OFFICIAL_PLUGINS
-        .iter()
-        .filter(|plugin| plugin.bundled)
-        .count();
-    for (index, plugin) in crate::plugin_updates::OFFICIAL_PLUGINS
-        .iter()
-        .filter(|plugin| plugin.bundled)
-        .enumerate()
-    {
-        let formats_text = format!("支持 {}", plugin.formats);
-        let formats_h =
-            measure_wrapped_height(hdc, &formats_text, fonts.hint, inner_w).max(hint_min_h);
-        let description_h =
-            measure_wrapped_height(hdc, plugin.description, fonts.hint, inner_w).max(hint_min_h);
-        let row_h =
-            row_pad_y + title_h + line_gap + formats_h + line_gap + description_h + row_pad_y;
-
-        let title_top = y + row_pad_y;
-        let name_w = measure_text(hdc, plugin.name, fonts.section);
-        let mut title = RECT {
-            left: inner_left,
-            top: title_top,
-            right: (inner_left + name_w + scale(8, dpi)).min(inner_right),
-            bottom: title_top + title_h,
-        };
-        draw_text(
-            hdc,
-            plugin.name,
-            &mut title,
-            fonts.section,
-            palette.title_fg,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        let meta_left = (inner_left + name_w + scale(10, dpi)).min(inner_right);
-        let mut meta = RECT {
-            left: meta_left,
-            top: title_top,
-            right: inner_right,
-            bottom: title_top + title_h,
-        };
-        draw_text(
-            hdc,
-            &format!("v{} · 随主程序内置", env!("CARGO_PKG_VERSION")),
-            &mut meta,
-            fonts.hint,
-            palette.accent,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-
-        let formats_top = title_top + title_h + line_gap;
-        let mut formats = RECT {
-            left: inner_left,
-            top: formats_top,
-            right: inner_right,
-            bottom: formats_top + formats_h,
-        };
-        draw_text(
-            hdc,
-            &formats_text,
-            &mut formats,
-            fonts.hint,
-            palette.body_fg,
-            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-        );
-
-        let description_top = formats_top + formats_h + line_gap;
-        let mut description = RECT {
-            left: inner_left,
-            top: description_top,
-            right: inner_right,
-            bottom: description_top + description_h,
-        };
-        draw_text(
-            hdc,
-            plugin.description,
-            &mut description,
-            fonts.hint,
-            palette.dim_fg,
-            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-        );
-
-        y += row_h;
-        if index + 1 < bundled_count {
-            let separator = RECT {
-                left: inner_left,
-                top: y,
-                right: inner_right,
-                bottom: y + 1,
-            };
-            fill_rect(hdc, &separator, palette.rule);
-        }
-    }
-    y += scale(8, dpi);
-
-    // Section 2: optional plugins with their install / update action.
-    let mut section = RECT {
-        left: inner_left,
-        top: y,
-        right: inner_right,
-        bottom: y + caption_h,
-    };
-    draw_text(
-        hdc,
-        "按需安装",
-        &mut section,
-        fonts.option,
-        palette.body_fg,
-        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-    );
-    let mut section_hint = RECT {
-        left: inner_left,
-        top: y,
-        right: inner_right,
-        bottom: y + caption_h,
-    };
-    draw_text(
-        hdc,
-        "从官方 Release 下载，校验后安装",
-        &mut section_hint,
-        fonts.hint,
-        palette.dim_fg,
-        DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-    );
-    y += caption_h + scale(2, dpi);
-
-    let optional_count = crate::plugin_updates::OFFICIAL_PLUGINS
-        .iter()
-        .filter(|plugin| !plugin.bundled)
-        .count();
-    let button_w = scale(88, dpi);
-    let button_h = scale(30, dpi);
-    for (index, plugin) in crate::plugin_updates::OFFICIAL_PLUGINS
-        .iter()
-        .filter(|plugin| !plugin.bundled)
-        .enumerate()
-    {
-        let installed = plugin_ui.installed.get(plugin.id);
-        let pending = plugin_ui.pending.get(plugin.id);
-        let asset = plugin_ui.assets.iter().find(|asset| asset.id == plugin.id);
-        let latest = asset.map(|asset| asset.version.as_str());
-        let active = plugin_ui.active == Some(plugin.id);
-        let (button_label, button_enabled, primary) = if active {
-            ("处理中…", false, false)
-        } else if pending.is_some() {
-            ("等待重启", false, false)
-        } else if let Some(asset) = asset {
-            let label = match installed {
-                None => "安装",
-                Some(current) if crate::update::is_newer(&asset.version, current) => "更新",
-                Some(_) => "重新安装",
-            };
-            (label, true, true)
-        } else if plugin_ui.checking {
-            ("检查中…", false, false)
-        } else {
-            ("不可用", false, false)
-        };
-
-        let meta_text = if active {
-            "正在下载、校验并安装…".to_string()
-        } else if let Some(version) = pending {
-            format!("v{version} 已下载并通过校验，重启后生效")
-        } else {
-            match (installed, latest) {
-                (Some(current), Some(latest)) if crate::update::is_newer(latest, current) => {
-                    format!("已安装 v{current} · 可更新到 v{latest}")
-                }
-                (Some(current), Some(latest)) => {
-                    format!("已安装 v{current} · 已是最新 v{latest}")
-                }
-                (Some(current), None) => format!("已安装 v{current} · 尚未检查最新版本"),
-                (None, Some(latest)) => format!("未安装 · 最新 v{latest}"),
-                (None, None) => "未安装 · 尚未检查更新".to_string(),
-            }
-        };
-
-        let text_right = inner_right - button_w - scale(14, dpi);
-        let text_w = (text_right - inner_left).max(scale(80, dpi));
-        let formats_text = format!("支持 {}", plugin.formats);
-        let formats_h =
-            measure_wrapped_height(hdc, &formats_text, fonts.hint, text_w).max(hint_min_h);
-        let (description_text, description_color) = match plugin_ui.notes.get(plugin.id) {
-            Some(PluginNote::Ok(message)) => (message.as_str(), success_fg()),
-            Some(PluginNote::Error(message)) => (message.as_str(), error_fg()),
-            None => (plugin.description, palette.dim_fg),
-        };
-        let description_h =
-            measure_wrapped_height(hdc, description_text, fonts.hint, text_w).max(hint_min_h);
-        let row_h =
-            row_pad_y + title_h + line_gap + formats_h + line_gap + description_h + row_pad_y;
-
-        let button_top = y + ((row_h - button_h) / 2).max(0);
-        let button = RECT {
-            left: inner_right - button_w,
-            top: button_top,
-            right: inner_right,
-            bottom: button_top + button_h,
-        };
-
-        let title_top = y + row_pad_y;
-        let name_w = measure_text(hdc, plugin.name, fonts.section);
-        let mut title = RECT {
-            left: inner_left,
-            top: title_top,
-            right: (inner_left + name_w + scale(8, dpi)).min(text_right),
-            bottom: title_top + title_h,
-        };
-        draw_text(
-            hdc,
-            plugin.name,
-            &mut title,
-            fonts.section,
-            palette.title_fg,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        let meta_left = (inner_left + name_w + scale(10, dpi)).min(text_right);
-        let mut meta = RECT {
-            left: meta_left,
-            top: title_top,
-            right: text_right,
-            bottom: title_top + title_h,
-        };
-        draw_text(
-            hdc,
-            &meta_text,
-            &mut meta,
-            fonts.hint,
-            if active || pending.is_some() {
-                palette.accent
-            } else {
-                palette.dim_fg
-            },
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-
-        let formats_top = title_top + title_h + line_gap;
-        let mut formats = RECT {
-            left: inner_left,
-            top: formats_top,
-            right: text_right,
-            bottom: formats_top + formats_h,
-        };
-        draw_text(
-            hdc,
-            &formats_text,
-            &mut formats,
-            fonts.hint,
-            palette.body_fg,
-            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-        );
-
-        let description_top = formats_top + formats_h + line_gap;
-        let mut description = RECT {
-            left: inner_left,
-            top: description_top,
-            right: text_right,
-            bottom: description_top + description_h,
-        };
-        draw_text(
-            hdc,
-            description_text,
-            &mut description,
-            fonts.hint,
-            description_color,
-            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-        );
-
-        let hover = hovered == Some(Hit::PluginAction(plugin.id));
-        let button_bg = if !button_enabled {
-            group_bg()
-        } else if primary {
-            fill_accent()
-        } else if hover {
-            active_bg()
-        } else {
-            group_bg()
-        };
-        fill_round_rect(hdc, &button, scale(8, dpi), button_bg);
-        if !primary || !button_enabled {
-            stroke_round_rect(hdc, &button, scale(8, dpi), palette.rule);
-        }
-        let mut button_text = button;
-        draw_text(
-            hdc,
-            button_label,
-            &mut button_text,
-            fonts.body,
-            if !button_enabled {
-                palette.dim_fg
-            } else if primary {
-                WHITE
-            } else if hover {
-                palette.accent
-            } else {
-                palette.body_fg
-            },
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-        );
-        if button_enabled {
-            hits.push((Hit::PluginAction(plugin.id), button));
-        }
-
-        y += row_h;
-        if index + 1 < optional_count {
-            let separator = RECT {
-                left: inner_left,
-                top: y,
-                right: inner_right,
-                bottom: y + 1,
-            };
-            fill_rect(hdc, &separator, palette.rule);
-        }
-    }
+    let viewport_top = header_bottom + scale(8, dpi);
 
     let (footer_text, footer_color) = if let Some(error) = &plugin_ui.check_error {
         (format!("检查更新失败：{error}"), error_fg())
     } else {
         (
-            "内置插件随主程序更新；按需插件从官方 Release 下载，校验 SHA-256 与 ABI 后安装。"
+            "插件列表随官方插件发布自动更新；按需插件下载后校验 SHA-256 与 ABI 再安装。"
                 .to_string(),
             palette.dim_fg,
         )
     };
-    let footer_h = measure_wrapped_height(hdc, &footer_text, fonts.hint, inner_w).max(hint_min_h);
-    let footer_bottom = card.bottom - scale(8, dpi);
+    let footer_h = measure_wrapped_height(hdc, &footer_text, fonts.hint, inner_w).max(hint_h);
+    let footer_bottom = card.bottom - scale(10, dpi);
     let footer_top = footer_bottom - footer_h;
+    let footer_line_y = footer_top - scale(8, dpi);
+    let viewport_bottom = footer_line_y - scale(8, dpi);
+    let viewport = RECT {
+        left: inner_left,
+        top: viewport_top,
+        right: inner_right,
+        bottom: viewport_bottom,
+    };
+
+    let content_right = inner_right - scale(16, dpi);
+    let origin_y = viewport_top + scale(2, dpi);
+    let saved = SaveDC(hdc);
+    let _ = IntersectClipRect(
+        hdc,
+        viewport.left,
+        viewport.top,
+        viewport.right,
+        viewport.bottom,
+    );
+    let mut y = origin_y - scroll;
+
+    let section_h = scale(26, dpi);
+    let bundled_indices: Vec<usize> = plugin_ui
+        .plugins
+        .iter()
+        .enumerate()
+        .filter(|(_, plugin)| plugin.bundled)
+        .map(|(index, _)| index)
+        .collect();
+    if !bundled_indices.is_empty() {
+        let mut caption = RECT {
+            left: inner_left,
+            top: y,
+            right: content_right,
+            bottom: y + section_h,
+        };
+        draw_text(
+            hdc,
+            "随主程序内置",
+            &mut caption,
+            fonts.option,
+            palette.body_fg,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        let mut caption_hint = RECT {
+            left: inner_left,
+            top: y,
+            right: content_right,
+            bottom: y + section_h,
+        };
+        draw_text(
+            hdc,
+            "随主程序更新，无需单独安装",
+            &mut caption_hint,
+            fonts.hint,
+            palette.dim_fg,
+            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        y += section_h;
+        for index in bundled_indices {
+            y += draw_plugin_item(
+                hdc,
+                fonts,
+                dpi,
+                inner_left,
+                y,
+                content_right,
+                &viewport,
+                palette,
+                hovered,
+                plugin_ui,
+                index,
+                hits,
+            );
+        }
+        y += scale(8, dpi);
+    }
+
+    let optional_indices: Vec<usize> = plugin_ui
+        .plugins
+        .iter()
+        .enumerate()
+        .filter(|(_, plugin)| !plugin.bundled)
+        .map(|(index, _)| index)
+        .collect();
+    if !optional_indices.is_empty() {
+        let mut caption = RECT {
+            left: inner_left,
+            top: y,
+            right: content_right,
+            bottom: y + section_h,
+        };
+        draw_text(
+            hdc,
+            "按需安装",
+            &mut caption,
+            fonts.option,
+            palette.body_fg,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        let mut caption_hint = RECT {
+            left: inner_left,
+            top: y,
+            right: content_right,
+            bottom: y + section_h,
+        };
+        draw_text(
+            hdc,
+            "从官方 Release 下载，校验后安装",
+            &mut caption_hint,
+            fonts.hint,
+            palette.dim_fg,
+            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        y += section_h;
+        for index in optional_indices {
+            y += draw_plugin_item(
+                hdc,
+                fonts,
+                dpi,
+                inner_left,
+                y,
+                content_right,
+                &viewport,
+                palette,
+                hovered,
+                plugin_ui,
+                index,
+                hits,
+            );
+        }
+    }
+    let content_bottom = y;
+    let _ = RestoreDC(hdc, saved);
+
+    let viewport_h = (viewport.bottom - viewport.top).max(1);
+    let content_h = (content_bottom - origin_y + scroll).max(0);
+    let max_scroll = (content_h - (viewport.bottom - origin_y)).max(0);
+    let clamped_scroll = scroll.clamp(0, max_scroll);
+
+    // Footer stays pinned below the scrollable list.
+    let footer_line = RECT {
+        left: inner_left,
+        top: footer_line_y,
+        right: inner_right,
+        bottom: footer_line_y + 1,
+    };
+    fill_rect(hdc, &footer_line, palette.rule);
     let mut footer = RECT {
         left: inner_left,
         top: footer_top,
@@ -2683,6 +3017,46 @@ unsafe fn draw_plugins(
         footer_color,
         DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
     );
+
+    let track = RECT {
+        left: inner_right - scale(8, dpi),
+        top: viewport_top + scale(4, dpi),
+        right: inner_right - scale(2, dpi),
+        bottom: viewport_bottom - scale(4, dpi),
+    };
+    let mut thumb = RECT::default();
+    if max_scroll > 0 && content_h > 0 {
+        let track_h = (track.bottom - track.top).max(1);
+        let min_thumb = scale(28, dpi).min(track_h);
+        let thumb_h = ((track_h as i64 * viewport_h as i64) / content_h as i64)
+            .clamp(min_thumb as i64, track_h as i64) as i32;
+        let travel = (track_h - thumb_h).max(0);
+        let thumb_top =
+            track.top + ((travel as i64 * clamped_scroll as i64) / max_scroll.max(1) as i64) as i32;
+        thumb = RECT {
+            left: track.left,
+            top: thumb_top,
+            right: track.right,
+            bottom: thumb_top + thumb_h,
+        };
+        fill_round_rect(hdc, &track, scale(3, dpi), group_bg());
+        let thumb_color = if matches!(hovered, Some(Hit::PluginScrollbar)) {
+            fill_accent()
+        } else {
+            palette.accent
+        };
+        fill_round_rect(hdc, &thumb, scale(3, dpi), thumb_color);
+        hits.push((Hit::PluginScrollTrack, track));
+        hits.push((Hit::PluginScrollbar, thumb));
+    }
+
+    PluginScrollMetrics {
+        scroll: clamped_scroll,
+        max_scroll,
+        viewport,
+        track,
+        thumb,
+    }
 }
 
 unsafe fn draw_help(
