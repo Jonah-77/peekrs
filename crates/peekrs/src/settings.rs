@@ -124,9 +124,9 @@ impl Page {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Page::Preview => "文件预览的触发方式与浏览习惯",
-            Page::General => "外观模式与系统启动行为",
-            Page::Plugins => "官方插件的按需安装、卸载、校验与更新",
+            Page::Preview => "预览键、窗口行为与浏览习惯",
+            Page::General => "外观显示、开机启动与后台预热",
+            Page::Plugins => "内置与可选插件的安装、更新与卸载",
             Page::Help => "快速上手、三种窗口状态与常用快捷键",
             Page::About => "版本信息、更新检查与开源许可",
         }
@@ -191,7 +191,7 @@ impl UpdateUi {
 
     fn hint(&self) -> String {
         match self {
-            UpdateUi::Idle => "从 GitHub 获取最新版本，有更新时可下载到桌面".to_string(),
+            UpdateUi::Idle => "从 GitHub 检查最新版本，有更新时可下载便携版到桌面".to_string(),
             UpdateUi::Checking => "正在从 GitHub 检查更新…".to_string(),
             UpdateUi::UpToDate { current } => format!("已是最新版本（{current}）"),
             UpdateUi::Newer { current, latest } => {
@@ -207,17 +207,17 @@ impl UpdateUi {
                         .unwrap_or(0)
                         .min(100);
                     format!(
-                        "正在下载 {latest} 更新包到桌面… {percent}%（{} / {}）",
+                        "正在下载 {latest} 便携版到桌面… {percent}%（{} / {}）",
                         human_size(received),
                         human_size(total)
                     )
                 } else if received > 0 {
                     format!(
-                        "正在下载 {latest} 更新包到桌面… 已下载 {}",
+                        "正在下载 {latest} 便携版到桌面… 已下载 {}",
                         human_size(received)
                     )
                 } else {
-                    format!("正在下载 {latest} 更新包到桌面…")
+                    format!("正在下载 {latest} 便携版到桌面…")
                 }
             }
             UpdateUi::Downloaded { file, .. } => format!("已下载到桌面：{file}"),
@@ -816,7 +816,7 @@ fn rows(page: Page) -> Vec<Row> {
         Page::Preview => vec![
             Row {
                 label: "预览键",
-                hint: "在资源管理器里按下这个键打开预览",
+                hint: "在资源管理器里按下这个键打开或关闭预览",
                 options: TriggerKey::ALL
                     .iter()
                     .map(|key| (key.label(), Choice::Trigger(*key)))
@@ -824,12 +824,12 @@ fn rows(page: Page) -> Vec<Row> {
             },
             Row {
                 label: "方向键跟随",
-                hint: "单选时焦点留在资源管理器，多选时方向键切换选中项",
+                hint: "开启后，在资源管理器里用方向键移动选择时自动跟随；多选时用 ← / → 切换",
                 options: vec![("开", Choice::Arrow(true)), ("关", Choice::Arrow(false))],
             },
             Row {
-                label: "失焦保持打开",
-                hint: "切到别的窗口时预览不自动关闭（也可点预览窗上的图钉）",
+                label: "切换窗口时保持打开",
+                hint: "切到其他窗口时预览不自动关闭，也可点预览窗上的图钉临时固定",
                 options: vec![
                     ("开", Choice::KeepOpen(true)),
                     ("关", Choice::KeepOpen(false)),
@@ -837,7 +837,7 @@ fn rows(page: Page) -> Vec<Row> {
             },
             Row {
                 label: "图片缩放上限",
-                hint: "鼠标滚轮最大可放大到的比例",
+                hint: "鼠标滚轮缩放时允许放大的最大比例",
                 options: config::ZOOM_CHOICES
                     .iter()
                     .zip(ZOOM_LABELS)
@@ -846,7 +846,7 @@ fn rows(page: Page) -> Vec<Row> {
             },
             Row {
                 label: "预览窗口大小",
-                hint: "自适应按内容定尺寸；贴边等比放大到贴住屏幕一边；最大化铺满工作区",
+                hint: "自适应：按内容决定大小；贴边：等比放大到贴近屏幕边缘；最大化：铺满工作区",
                 options: config::WindowMode::ALL
                     .iter()
                     .map(|mode| (mode.label(), Choice::WindowMode(*mode)))
@@ -873,7 +873,7 @@ fn rows(page: Page) -> Vec<Row> {
             },
             Row {
                 label: "后台预热 Office",
-                hint: "启动时预热哪个预览服务：「上次使用」只常驻一个（约 150–200MB），「全部」会同时常驻三个（约 500–700MB）",
+                hint: "启动时预热哪个 Office 预览服务：「关」不预热；「上次使用」只常驻一个（约 150–200MB）；「全部」同时常驻三个（约 500–700MB）",
                 options: config::OfficePrewarmMode::ALL
                     .iter()
                     .map(|mode| (mode.label(), Choice::OfficePrewarm(*mode)))
@@ -1007,7 +1007,7 @@ fn trigger_update_download(latest: String) {
     invalidate_settings();
     let window = hwnd.0 as isize;
     std::thread::spawn(move || {
-        crate::log::write(&format!("设置：下载更新包 {latest}"));
+        crate::log::write(&format!("设置：下载便携版 {latest}"));
         let result = crate::update::download_by_tag(&latest);
         match &result {
             Ok(path) => crate::log::write(&format!("update: downloaded to {}", path.display())),
@@ -1223,12 +1223,12 @@ fn trigger_plugin_uninstall(index: usize) {
         return;
     }
     let formats_text = if formats.is_empty() {
-        "由插件清单提供".to_string()
+        "见插件说明".to_string()
     } else {
         formats.clone()
     };
     let body = format!(
-        "确定要卸载插件「{}」吗？\n\n当前版本：v{}\n支持格式：{}\n\n卸载后可在「插件」页重新安装；已经加载到内存中的插件会在重启 peekrs 后完全移除。",
+        "确定要卸载插件「{}」吗？\n\n当前版本：v{}\n支持格式：{}\n\n卸载后可在「插件」页重新安装；正在运行的插件会在重启 peekrs 后完成移除。",
         plugin.name, current, formats_text
     );
     if !confirm_settings_message("卸载插件", &body) {
@@ -1266,7 +1266,7 @@ fn trigger_plugin_uninstall(index: usize) {
                 popup = Some((
                     "插件已卸载".to_string(),
                     format!(
-                        "插件「{}」已卸载。\n\n重启 peekrs 后完成移除，之后按空格将不再由该插件预览：{}",
+                        "插件「{}」已卸载。\n\n重启 peekrs 后将完成移除，之后以下格式不再由该插件预览：{}",
                         plugin.name, formats_text
                     ),
                     false,
@@ -1846,7 +1846,7 @@ unsafe extern "system" fn wndproc(
                                 popup = Some((
                                     "插件安装成功".to_string(),
                                     format!(
-                                        "插件「{}」已安装成功，并已立即加载生效。\n\n现在按空格即可预览：{}",
+                                        "插件「{}」已安装成功，并已立即加载生效。\n\n现在选中对应文件，按预览键即可预览：{}",
                                         outcome.name, outcome.formats
                                     ),
                                     false,
@@ -1868,8 +1868,7 @@ unsafe extern "system" fn wndproc(
                             }
                         }
                         Ok(crate::plugin_updates::InstallResult::PendingRestart { version }) => {
-                            let note = "插件包已通过 SHA-256 与 ABI 校验，重启后自动替换旧版本"
-                                .to_string();
+                            let note = "已下载并通过校验，重启 peekrs 后自动替换旧版本".to_string();
                             state
                                 .plugin_ui
                                 .notes
@@ -2648,7 +2647,7 @@ unsafe fn draw_plugin_item(
     };
 
     let meta_text = if plugin.bundled {
-        format!("v{} · 随主程序内置", env!("CARGO_PKG_VERSION"))
+        format!("v{} · 默认内置", env!("CARGO_PKG_VERSION"))
     } else if active {
         "正在下载、校验并安装…".to_string()
     } else if removing {
@@ -2666,7 +2665,7 @@ unsafe fn draw_plugin_item(
             (Some(current), Some(_)) => format!("v{current} · 已是最新"),
             (Some(current), None) => format!("v{current} · 已安装"),
             (None, Some(latest)) => format!("未安装 · 最新 v{latest}"),
-            (None, None) => "未安装 · 尚未检查更新".to_string(),
+            (None, None) => "未安装 · 尚未检查".to_string(),
         }
     };
 
@@ -2683,7 +2682,7 @@ unsafe fn draw_plugin_item(
     };
     let text_w = (text_right - text_left).max(scale(80, dpi));
     let formats_text = if plugin.formats.is_empty() {
-        "格式由插件清单提供".to_string()
+        "支持格式见插件说明".to_string()
     } else {
         format!("支持 {}", plugin.formats)
     };
@@ -2983,13 +2982,13 @@ unsafe fn draw_plugins(
     }
 
     let (status_text, status_color) = if plugin_ui.checking {
-        ("正在检查官方插件发布…".to_string(), palette.accent)
+        ("正在获取官方插件列表…".to_string(), palette.accent)
     } else if let Some(error) = &plugin_ui.check_error {
         (format!("检查失败：{error}"), error_fg())
     } else if let Some(version) = &plugin_ui.latest_version {
         (format!("最新版本 v{version}"), success_fg())
     } else {
-        ("尚未检查".to_string(), palette.dim_fg)
+        ("尚未检查更新".to_string(), palette.dim_fg)
     };
     let mut status_rect = RECT {
         left: (count_badge.right + scale(10, dpi)).min(check_button.left),
@@ -3044,7 +3043,7 @@ unsafe fn draw_plugins(
         .count();
     let optional_total = plugin_ui.plugins.len().saturating_sub(bundled_total);
     let subtitle_text = format!(
-        "共 {} 个官方插件 · 随主程序内置 {} 个 · 按需安装 {} 个",
+        "共 {} 个官方插件 · 默认内置 {} 个 · 按需安装 {} 个",
         plugin_ui.plugins.len(),
         bundled_total,
         optional_total
@@ -3079,7 +3078,7 @@ unsafe fn draw_plugins(
         (format!("检查更新失败：{error}"), error_fg())
     } else {
         (
-            "插件列表随官方插件发布自动更新；按需插件下载后校验 SHA-256 与 ABI 再安装，可随时卸载。"
+            "插件列表随官方发布自动获取；安装前会校验文件完整性与版本兼容性，卸载后重启生效。"
                 .to_string(),
             palette.dim_fg,
         )
@@ -3125,7 +3124,7 @@ unsafe fn draw_plugins(
         };
         draw_text(
             hdc,
-            "随主程序内置",
+            "默认内置",
             &mut caption,
             fonts.option,
             palette.body_fg,
@@ -3195,7 +3194,7 @@ unsafe fn draw_plugins(
         };
         draw_text(
             hdc,
-            "从官方 Release 下载，校验后安装，可随时卸载",
+            "从官方发布页下载，可随时卸载",
             &mut caption_hint,
             fonts.hint,
             palette.dim_fg,
@@ -3337,7 +3336,7 @@ unsafe fn draw_help(
     };
     draw_text(
         hdc,
-        "空格快速预览",
+        "按预览键快速预览",
         &mut banner_title,
         fonts.section,
         palette.accent,
@@ -3351,7 +3350,7 @@ unsafe fn draw_help(
     };
     draw_text(
         hdc,
-        "选中文件按空格打开；单选时焦点留在资源管理器，方向键移动自动跟随；多选时左右键切换",
+        "选中文件按预览键打开；单选时焦点留在资源管理器，方向键自动跟随；多选时用 ← / → 切换",
         &mut banner_hint,
         fonts.hint,
         palette.body_fg,
@@ -3377,24 +3376,24 @@ unsafe fn draw_help(
     let states: [(&str, &[&str]); 3] = [
         (
             "普通",
-            &["按空格打开", "再按空格 / Esc，或", "点击其他窗口即关闭"],
+            &["按预览键打开", "再按预览键 / Esc，或", "点击其他窗口即关闭"],
         ),
         (
             "固定",
             &[
                 "独立窗口，不再跟随选择",
-                "按钮变为「最小化」",
-                "再按空格可预览新文件",
-                "按空格 / Esc 关闭",
+                "「固定」按钮变为「最小化」",
+                "再按预览键可预览新文件",
+                "按预览键 / Esc 关闭",
             ],
         ),
         (
             "置顶",
             &[
-                "独立窗口，自动同时固定",
+                "独立窗口，同时保持固定",
                 "始终显示在其他窗口前",
-                "再按空格可预览新文件",
-                "按空格 / Esc 关闭",
+                "再按预览键可预览新文件",
+                "按预览键 / Esc 关闭",
             ],
         ),
     ];
@@ -3460,11 +3459,12 @@ unsafe fn draw_help(
         palette.title_fg,
         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
+    let preview_key = config::current().trigger.short();
     let shortcuts: [(&str, &str); 8] = [
-        ("空格", "打开 / 关闭预览"),
+        (preview_key, "打开 / 关闭预览"),
         ("Esc", "关闭预览或查找栏"),
         ("Enter", "用默认程序打开"),
-        ("F11", "切换全屏"),
+        ("F11", "最大化 / 还原预览"),
         ("← / →", "移动选择 / 多选切换"),
         ("Ctrl+Shift+P", "固定当前预览"),
         ("Ctrl+F", "在文本 / PDF 中查找"),
@@ -3751,7 +3751,7 @@ unsafe fn draw_about(
     };
     draw_text(
         hdc,
-        "轻量、快速的 Windows 文件快速预览工具",
+        "轻量、顺手的 Windows 文件预览工具",
         &mut tagline,
         fonts.hint,
         palette.dim_fg,
@@ -3771,7 +3771,7 @@ unsafe fn draw_about(
         ("开源许可", "可自由使用、修改与分发", "MIT License"),
         (
             "项目仓库",
-            "问题反馈与更新发布",
+            "问题反馈与版本发布",
             "github.com/Jonah-77/peekrs",
         ),
     ];

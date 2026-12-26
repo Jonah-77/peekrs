@@ -29,7 +29,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -115,8 +115,8 @@ pub const MSG_FIND_STEP: u32 = WM_APP + 7;
 pub const MSG_BRIDGE: u32 = WM_APP + 8;
 /// Open the previewed file in the system default application.
 pub const MSG_OPEN: u32 = WM_APP + 10;
-/// Toggle borderless full-screen cover of the current monitor.
-pub const MSG_FULLSCREEN: u32 = WM_APP + 11;
+/// Toggle work-area maximize / restore, matching title-bar double-click.
+pub const MSG_MAXIMIZE: u32 = WM_APP + 11;
 /// A PDF full-text search finished; the matches wait in `PENDING_FIND`.
 pub const MSG_FIND_RESULT: u32 = WM_APP + 9;
 /// A detached preview window painted its first frame and can replace the
@@ -1133,11 +1133,9 @@ struct State {
     /// True once a detached window has taken focus after its first painted
     /// frame, so later renders don't re-activate it.
     detached_activated: bool,
-    /// Saved window rectangle while borderless full-screen is active.
-    fullscreen_rect: Option<RECT>,
-    /// Pre-maximize rectangle while the title bar's double-click maximize is
-    /// active. Manual so the borderless popup covers the work area exactly on
-    /// every Windows 10/11 DPI without system-frame padding.
+    /// Pre-maximize rectangle while the title bar's double-click or F11
+    /// maximize is active. Manual so the borderless popup covers the work area
+    /// exactly on every Windows 10/11 DPI without system-frame padding.
     maximized_rect: Option<RECT>,
     /// Set when the user double-clicks a maximized window back to normal, so
     /// present() does not immediately re-maximize it under WindowMode::Maximized.
@@ -1217,7 +1215,6 @@ impl Default for State {
             detach_parent: 0,
             awaiting_detach: false,
             detached_activated: false,
-            fullscreen_rect: None,
             maximized_rect: None,
             maximize_restored: false,
             maximized_by_setting: false,
@@ -1356,9 +1353,9 @@ fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
     STATE.with(|slot| slot.try_borrow().ok().map(|state| f(&state)))
 }
 
-/// Double-click on the title bar: cover the current monitor's work area, or
-/// restore the exact pre-maximize rectangle. Done manually so the borderless
-/// popup has no system frame padding at any DPI.
+/// Toggle the preview between its pre-maximize rectangle and a borderless
+/// cover of the current monitor's work area. Shared by double-clicking the
+/// title bar and F11 so both paths behave and restore identically.
 ///
 /// `SetWindowPos` must run without holding a `State` borrow: Windows posts
 /// `WM_SIZE` synchronously from inside it, and that handler needs `&mut State`
@@ -1366,12 +1363,10 @@ fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
 /// the nested `with_state_mut` silently skip, leaving a larger window wrapped
 /// around an unscaled Office preview.
 fn toggle_maximize() {
-    let Some((hwnd, fullscreen, saved)) =
-        with_state(|state| (state.hwnd, state.fullscreen_rect, state.maximized_rect))
-    else {
+    let Some((hwnd, saved)) = with_state(|state| (state.hwnd, state.maximized_rect)) else {
         return;
     };
-    if hwnd.0.is_null() || fullscreen.is_some() {
+    if hwnd.0.is_null() {
         return;
     }
     if let Some(saved) = saved {
@@ -3484,72 +3479,6 @@ impl State {
         office
     }
 
-    /// Toggles the preview between its normal centred size and a borderless
-    /// cover of the current monitor. The saved rectangle is restored on exit,
-    /// including when the preview is dismissed while still full-screen.
-    fn toggle_fullscreen(&mut self) {
-        if self.hwnd.0.is_null() {
-            return;
-        }
-        let entering = self.fullscreen_rect.is_none();
-        let (x, y, width, height) = if let Some(saved) = self.fullscreen_rect.take() {
-            (
-                saved.left,
-                saved.top,
-                saved.right - saved.left,
-                saved.bottom - saved.top,
-            )
-        } else {
-            let mut saved = RECT::default();
-            unsafe {
-                let _ = GetWindowRect(self.hwnd, &mut saved);
-            }
-            self.fullscreen_rect = Some(saved);
-            let bounds = monitor_bounds();
-            (
-                bounds.left,
-                bounds.top,
-                bounds.right - bounds.left,
-                bounds.bottom - bounds.top,
-            )
-        };
-        let preference = if entering {
-            DWMWCP_DONOTROUND
-        } else {
-            DWMWCP_ROUND
-        };
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &preference as *const _ as *const c_void,
-                size_of::<i32>() as u32,
-            );
-            let _ = SetWindowPos(
-                self.hwnd,
-                None,
-                x,
-                y,
-                width.max(1),
-                height.max(1),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-        layout_container(self.hwnd);
-        // Called from inside `with_state_mut` closures (keyboard/close paths),
-        // so only schedule a paint; a synchronous WM_PAINT here would re-enter
-        // the state lock and draw a blank background.
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
-    }
-
-    fn leave_fullscreen(&mut self) {
-        if self.fullscreen_rect.is_some() {
-            self.toggle_fullscreen();
-        }
-    }
-
     /// Installs the `.peekrs` package currently on screen after the user
     /// confirms with Enter or the install button. Runs on the UI thread; the
     /// package is small and unpacking takes a fraction of a second.
@@ -4317,7 +4246,6 @@ impl State {
     }
 
     fn close_preview(&mut self) {
-        self.leave_fullscreen();
         self.reset_theme_override();
         self.pinned = false;
         self.awaiting_detach = false;
@@ -7373,9 +7301,6 @@ fn edge_placement_in(width: i32, height: i32, work: (i32, i32, i32, i32)) -> (i3
 /// `WS_THICKFRAME` plus a full-window client rect, so returning one of the
 /// HT* edge codes lets Windows run its native resize loop.
 unsafe fn resize_hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
-    if with_state(|state| state.fullscreen_rect.is_some()).unwrap_or(false) {
-        return LRESULT(HTCLIENT as isize);
-    }
     let mut rect = RECT::default();
     if GetWindowRect(hwnd, &mut rect).is_err() {
         return LRESULT(HTCLIENT as isize);
@@ -8251,7 +8176,7 @@ unsafe extern "system" fn wndproc(
             } else if key == VK_RETURN.0 {
                 with_state_mut(State::open_default);
             } else if key == VK_F11.0 {
-                with_state_mut(State::toggle_fullscreen);
+                toggle_maximize();
             } else if key == VK_LEFT.0 {
                 // The preview only owns the arrow keys for a multi-selection.
                 // Once a single-file preview has focus (e.g. the user clicked
@@ -8455,8 +8380,8 @@ unsafe extern "system" fn wndproc(
             with_state_mut(State::open_default);
             LRESULT(0)
         }
-        MSG_FULLSCREEN => {
-            with_state_mut(State::toggle_fullscreen);
+        MSG_MAXIMIZE => {
+            toggle_maximize();
             LRESULT(0)
         }
         MSG_FIND_RESULT => {
