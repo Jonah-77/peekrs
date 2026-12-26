@@ -141,6 +141,13 @@ fn is_svg(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_mht(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| matches!(extension.to_ascii_lowercase().as_str(), "mht" | "mhtml"))
+        .unwrap_or(false)
+}
+
 fn is_table(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -451,6 +458,473 @@ fn table_viewer_url(path: &Path, dark: bool) -> String {
         return file_url(path);
     }
     file_url(&viewer)
+}
+
+/// Single-file web archives saved by browsers. WebView2 does not reliably
+/// render local `.mht` navigation, so the MIME parts are unpacked into a
+/// mirrored folder under the plugin's data directory and the page opens as
+/// plain local HTML with its images, styles and scripts next to it.
+fn mht_viewer_url(path: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    const MAX_MHT_BYTES: usize = 96 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    if file
+        .by_ref()
+        .take((MAX_MHT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return None;
+    }
+    if bytes.len() > MAX_MHT_BYTES {
+        log("mht is larger than 96 MB");
+        return None;
+    }
+
+    let parts = parse_mht_parts(&bytes)?;
+    let root_index = parts
+        .iter()
+        .position(|part| part.content_type == "text/html")
+        .or_else(|| {
+            parts.iter().position(|part| {
+                part.location.as_deref().is_some_and(|location| {
+                    let location = location.split(['?', '#']).next().unwrap_or(location);
+                    location.ends_with(".htm") || location.ends_with(".html")
+                })
+            })
+        })?;
+
+    let mut seed = path.as_os_str().to_string_lossy().into_owned();
+    if let Ok(modified) = metadata.modified() {
+        seed.push_str(&format!(
+            ":{:?}",
+            modified.duration_since(std::time::UNIX_EPOCH)
+        ));
+    }
+    seed.push_str(&format!(":{}", metadata.len()));
+    let folder = user_data_folder().join(format!("mht-view-{:016x}", short_hash(seed.as_bytes())));
+    if std::fs::create_dir_all(&folder).is_err() {
+        return None;
+    }
+
+    let root_location = parts[root_index].location.as_deref();
+    let root_host = root_location.and_then(url_host);
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut local_paths: Vec<PathBuf> = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let mut relative = mht_local_path(
+            part.location.as_deref(),
+            root_host.as_deref(),
+            index,
+            &part.content_type,
+            index == root_index,
+        );
+        let mut candidate = relative.clone();
+        let mut suffix = 1usize;
+        while !used.insert(candidate.to_string_lossy().to_ascii_lowercase()) {
+            let stem = relative
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("part-{index}"));
+            let extension = relative
+                .extension()
+                .map(|extension| format!(".{}", extension.to_string_lossy()))
+                .unwrap_or_default();
+            candidate = relative.with_file_name(format!("{stem}-{suffix}{extension}"));
+            suffix += 1;
+        }
+        relative = candidate;
+        local_paths.push(relative);
+    }
+
+    let mut replacements: Vec<(String, String)> = Vec::new();
+    for (part, relative) in parts.iter().zip(&local_paths) {
+        if let Some(location) = &part.location {
+            let target = file_url(&folder.join(relative));
+            replacements.push((location.clone(), target.clone()));
+            let escaped = html_escape(location);
+            if escaped != *location {
+                replacements.push((escaped, target));
+            }
+        }
+    }
+    replacements.sort_by_key(|left| std::cmp::Reverse(left.0.len()));
+
+    for (index, (part, relative)) in parts.iter().zip(&local_paths).enumerate() {
+        let destination = folder.join(relative);
+        if let Some(parent) = destination.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let written = if is_mht_text(&part.content_type) {
+            let mut text = decode_table_text(&part.body);
+            for (needle, replacement) in &replacements {
+                if text.contains(needle.as_str()) {
+                    text = text.replace(needle.as_str(), replacement);
+                }
+            }
+            if part.content_type == "text/html" || part.content_type == "application/xhtml+xml" {
+                text = ensure_utf8_meta(&text);
+            }
+            std::fs::write(&destination, text.as_bytes())
+        } else {
+            std::fs::write(&destination, &part.body)
+        };
+        if written.is_err() {
+            log(&format!("write mht part failed: {}", destination.display()));
+            return None;
+        }
+        if index == root_index {
+            log(&format!("mht unpacked to {}", destination.display()));
+        }
+    }
+    Some(file_url(&folder.join(&local_paths[root_index])))
+}
+
+struct MhtPart {
+    content_type: String,
+    location: Option<String>,
+    body: Vec<u8>,
+}
+
+fn parse_mht_parts(bytes: &[u8]) -> Option<Vec<MhtPart>> {
+    let (header_bytes, body) = split_header_body(bytes)?;
+    let headers = parse_mime_headers(header_bytes);
+    let content_type = header_value(&headers, "content-type").unwrap_or_default();
+    let boundary = content_type
+        .split(';')
+        .skip(1)
+        .filter_map(|segment| {
+            let (key, value) = segment.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("boundary")
+                .then(|| value.trim().trim_matches('"').to_string())
+        })
+        .next()?;
+    if boundary.is_empty() {
+        return None;
+    }
+
+    let mut parts = Vec::new();
+    for raw in split_multipart(body, &boundary) {
+        let Some((part_header_bytes, part_body)) = split_header_body(raw) else {
+            continue;
+        };
+        let part_headers = parse_mime_headers(part_header_bytes);
+        let part_type =
+            header_value(&part_headers, "content-type").unwrap_or("application/octet-stream");
+        let mime = part_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let location =
+            header_value(&part_headers, "content-location").map(|value| value.trim().to_string());
+        let encoding = header_value(&part_headers, "content-transfer-encoding")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let decoded = if encoding == "quoted-printable" {
+            decode_quoted_printable(part_body)
+        } else if encoding == "base64" {
+            decode_base64(part_body)
+        } else {
+            part_body.to_vec()
+        };
+        parts.push(MhtPart {
+            content_type: mime,
+            location,
+            body: decoded,
+        });
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
+fn is_mht_text(content_type: &str) -> bool {
+    content_type.starts_with("text/")
+        || matches!(
+            content_type,
+            "image/svg+xml"
+                | "application/xhtml+xml"
+                | "application/xml"
+                | "application/javascript"
+                | "application/json"
+        )
+}
+
+fn ensure_utf8_meta(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if let Some(head) = lower.find("<head") {
+        if let Some(close) = text[head..].find('>') {
+            let insert_at = head + close + 1;
+            let mut out = String::with_capacity(text.len() + 32);
+            out.push_str(&text[..insert_at]);
+            out.push_str("<meta charset=\"utf-8\">");
+            out.push_str(&text[insert_at..]);
+            return out;
+        }
+    }
+    format!("<meta charset=\"utf-8\">{text}")
+}
+
+fn split_header_body(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    if let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+        return Some((&data[..position], &data[position + 4..]));
+    }
+    if let Some(position) = data.windows(2).position(|window| window == b"\n\n") {
+        return Some((&data[..position], &data[position + 2..]));
+    }
+    None
+}
+
+fn parse_mime_headers(raw: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(raw);
+    let mut unfolded: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some(last) = unfolded.last_mut() {
+                last.push(' ');
+                last.push_str(line.trim());
+            }
+        } else {
+            unfolded.push(line.trim_end_matches('\r').to_string());
+        }
+    }
+    let mut headers = Vec::new();
+    for line in unfolded {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    headers
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn split_multipart<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
+    let marker = format!("--{boundary}").into_bytes();
+    let mut positions = Vec::new();
+    let mut index = 0usize;
+    while index + marker.len() <= body.len() {
+        if &body[index..index + marker.len()] == marker.as_slice()
+            && (index == 0 || body[index - 1] == b'\n')
+        {
+            positions.push(index);
+            index += marker.len();
+        } else {
+            index += 1;
+        }
+    }
+    let mut parts = Vec::new();
+    for (part_index, &start) in positions.iter().enumerate() {
+        let mut cursor = start + marker.len();
+        if body.get(cursor) == Some(&b'-') && body.get(cursor + 1) == Some(&b'-') {
+            break;
+        }
+        while cursor < body.len() && body[cursor] != b'\n' {
+            cursor += 1;
+        }
+        if cursor >= body.len() {
+            break;
+        }
+        cursor += 1;
+        let mut end = positions.get(part_index + 1).copied().unwrap_or(body.len());
+        if part_index + 1 < positions.len() {
+            if end >= 2 && &body[end - 2..end] == b"\r\n" {
+                end -= 2;
+            } else if end >= 1 && body[end - 1] == b'\n' {
+                end -= 1;
+            }
+        }
+        if cursor <= end {
+            parts.push(&body[cursor..end]);
+        }
+    }
+    parts
+}
+
+fn decode_quoted_printable(input: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(input.len());
+    let mut index = 0usize;
+    while index < input.len() {
+        if input[index] == b'=' {
+            if input.get(index + 1) == Some(&b'\r') && input.get(index + 2) == Some(&b'\n') {
+                index += 3;
+                continue;
+            }
+            if input.get(index + 1) == Some(&b'\n') {
+                index += 2;
+                continue;
+            }
+            if index + 2 < input.len() {
+                if let (Some(high), Some(low)) =
+                    (hex_digit(input[index + 1]), hex_digit(input[index + 2]))
+                {
+                    output.push((high << 4) | low);
+                    index += 3;
+                    continue;
+                }
+            }
+        }
+        output.push(input[index]);
+        index += 1;
+    }
+    output
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_base64(input: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for &byte in input {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        buffer = ((buffer << 6) | u32::from(value)) & 0xFFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push(((buffer >> bits) & 0xFF) as u8);
+        }
+    }
+    output
+}
+
+fn url_host(location: &str) -> Option<String> {
+    let (_, rest) = location.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+fn sanitize_segment(segment: &str) -> String {
+    let mut cleaned = String::new();
+    for ch in segment.chars() {
+        match ch {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\' | '/' | '\0' => cleaned.push('_'),
+            ch if ch.is_control() => cleaned.push('_'),
+            _ => cleaned.push(ch),
+        }
+    }
+    let trimmed = cleaned.trim().trim_end_matches('.').to_string();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        String::new()
+    } else {
+        trimmed
+    }
+}
+
+fn extension_for_mime(content_type: &str) -> &'static str {
+    match content_type {
+        "text/html" | "application/xhtml+xml" => "html",
+        "text/css" => "css",
+        "text/javascript" | "application/javascript" => "js",
+        "image/svg+xml" => "svg",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+        "font/woff2" | "application/font-woff2" => "woff2",
+        "font/woff" | "application/font-woff" => "woff",
+        "font/ttf" | "application/x-font-ttf" => "ttf",
+        "application/json" => "json",
+        "text/xml" | "application/xml" => "xml",
+        _ => "bin",
+    }
+}
+
+fn mht_local_path(
+    location: Option<&str>,
+    root_host: Option<&str>,
+    index: usize,
+    content_type: &str,
+    is_root: bool,
+) -> PathBuf {
+    let default_extension = extension_for_mime(content_type);
+    let Some(location) = location else {
+        return PathBuf::from(format!("resource-{index}.{default_extension}"));
+    };
+    let without_scheme = location
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(location);
+    let (host, rest) = match without_scheme.split_once('/') {
+        Some((host, rest)) => (host.to_ascii_lowercase(), rest),
+        None => (without_scheme.to_ascii_lowercase(), ""),
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let mut relative = PathBuf::new();
+    if root_host.is_some_and(|root| !root.eq_ignore_ascii_case(&host)) && !host.is_empty() {
+        relative.push("__host");
+        let host_folder = sanitize_segment(&host);
+        if !host_folder.is_empty() {
+            relative.push(host_folder);
+        }
+    }
+    let mut segments = Vec::new();
+    for raw in path.split('/') {
+        let segment = sanitize_segment(raw);
+        if !segment.is_empty() {
+            segments.push(segment);
+        }
+    }
+    if segments.is_empty() {
+        segments.push(if is_root {
+            "index".to_string()
+        } else {
+            format!("part-{index}")
+        });
+    }
+    let last = segments.len() - 1;
+    let current_ext = Path::new(&segments[last])
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+    let needs_extension = if is_root {
+        !matches!(current_ext.as_deref(), Some("html" | "htm" | "xhtml"))
+    } else {
+        match content_type {
+            "text/css" => current_ext.as_deref() != Some("css"),
+            "text/javascript" | "application/javascript" => current_ext.as_deref() != Some("js"),
+            "text/html" | "application/xhtml+xml" => {
+                !matches!(current_ext.as_deref(), Some("html" | "htm" | "xhtml"))
+            }
+            "image/svg+xml" => current_ext.as_deref() != Some("svg"),
+            _ => current_ext.is_none(),
+        }
+    };
+    if needs_extension {
+        segments[last] = format!("{}.{}", segments[last], default_extension);
+    }
+    for segment in segments {
+        relative.push(segment);
+    }
+    relative
 }
 
 /// Page used to show an SVG file centred on the window's background instead of
@@ -781,6 +1255,18 @@ fn run(
         .map(|module| HINSTANCE(module.0))
         .unwrap_or_default();
 
+    let mht_url = if is_mht(&path) {
+        match mht_viewer_url(&path) {
+            Some(url) => Some(url),
+            None => {
+                let _ = ready.send(Err("无法解析这个 MHT 网页归档文件".to_string()));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     unsafe {
         let class = WNDCLASSW {
             lpfnWndProc: Some(child_wndproc),
@@ -892,6 +1378,8 @@ fn run(
                     audio_viewer_url(&path, dark)
                 } else if table {
                     table_viewer_url(&path, dark)
+                } else if let Some(url) = mht_url {
+                    url
                 } else {
                     file_url(&path)
                 };
@@ -1046,9 +1534,9 @@ unsafe impl Sync for Table {}
 unsafe impl Send for Table {}
 
 static NAME: &[u8] = b"web\0";
-static VERSION: &[u8] = b"1.0.0\0";
+static VERSION: &[u8] = b"1.0.1\0";
 static EXTENSIONS: &[u8] =
-    b";.html;.htm;.svg;.mhtml;.mp4;.webm;.mov;.m4v;.mp3;.wav;.flac;.m4a;.aac;.ogg;.opus;.csv;.tsv;.psv\0";
+    b";.html;.htm;.svg;.mhtml;.mht;.mp4;.webm;.mov;.m4v;.mp3;.wav;.flac;.m4a;.aac;.ogg;.opus;.csv;.tsv;.psv\0";
 
 static TABLE: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
 
@@ -1112,5 +1600,46 @@ mod tests {
         assert_eq!(parsed.rows[1].len(), 3);
         assert_eq!(parsed.rows[1][2], "");
         assert_eq!(parsed.rows[0].len(), 3);
+    }
+
+    #[test]
+    fn parses_mht_parts_with_quoted_printable_and_base64() {
+        let raw = b"From: <Saved by a browser>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"BOUND\"\r\n\r\n--BOUND\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\nContent-Location: https://example.com/dir/page.html\r\n\r\n<html><body><h1>MHT =E4=B8=AD=E6=96=87</h1><img src=3D\"https://example.com/dir/a.png\"></body></html>\r\n--BOUND\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-Location: https://example.com/dir/a.png\r\n\r\niVBORw0KGgo=\r\n--BOUND--\r\n";
+        let parts = parse_mht_parts(raw).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].content_type, "text/html");
+        let html = String::from_utf8(parts[0].body.clone()).unwrap();
+        assert!(html.contains("MHT 中文"));
+        assert!(html.contains("src=\"https://example.com/dir/a.png\""));
+        assert_eq!(parts[1].body, b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn maps_mht_parts_into_mirrored_folders() {
+        let page = mht_local_path(
+            Some("https://example.com/dir/page.html"),
+            Some("example.com"),
+            0,
+            "text/html",
+            true,
+        );
+        assert_eq!(page, PathBuf::from("dir").join("page.html"));
+        let image = mht_local_path(
+            Some("https://example.com/dir/logo.png?x=1"),
+            Some("example.com"),
+            1,
+            "image/png",
+            false,
+        );
+        assert_eq!(image, PathBuf::from("dir").join("logo.png"));
+        let css = mht_local_path(
+            Some("https://cdn.example.com/style.php"),
+            Some("example.com"),
+            2,
+            "text/css",
+            false,
+        );
+        assert!(css.starts_with("__host"));
+        assert!(css.to_string_lossy().ends_with("style.php.css"));
     }
 }

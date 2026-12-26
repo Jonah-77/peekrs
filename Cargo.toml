@@ -8,6 +8,7 @@ members = [
     "plugins/peekrs-plugin-fonts",
     "plugins/peekrs-plugin-ebook",
     "plugins/peekrs-plugin-dxf",
+    "plugins/peekrs-plugin-mesh3d",
 ]
 
 [workspace.package]

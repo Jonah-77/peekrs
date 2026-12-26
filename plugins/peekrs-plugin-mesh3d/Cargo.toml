@@ -1,0 +1,18 @@
+[package]
+name = "peekrs-plugin-mesh3d"
+description = "peekrs plugin: STL, OBJ and 3MF mesh preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "peekrs_plugin_mesh3d"
+crate-type = ["cdylib"]
+
+[dependencies]
+peekrs-abi.workspace = true
+windows.workspace = true
+zip.workspace = true

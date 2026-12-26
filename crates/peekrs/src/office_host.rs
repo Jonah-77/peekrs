@@ -239,12 +239,15 @@ fn office_kind_for_path(path: &Path) -> OfficeKind {
         .map(|extension| extension.to_ascii_lowercase())
         .as_deref()
     {
-        Some("xlsx" | "xlsm" | "xlsb" | "xls" | "xltx" | "xltm" | "xlt" | "csv" | "ods") => {
+        Some("xlsx" | "xlsm" | "xlsb" | "xls" | "xltx" | "xltm" | "xlt" | "csv" | "ods" | "et") => {
             OfficeKind::Excel
         }
-        Some("docx" | "docm" | "doc" | "dotx" | "dotm" | "dot" | "rtf" | "odt") => OfficeKind::Word,
+        Some("docx" | "docm" | "doc" | "dotx" | "dotm" | "dot" | "rtf" | "odt" | "wps") => {
+            OfficeKind::Word
+        }
         Some(
-            "pptx" | "pptm" | "ppt" | "ppsx" | "ppsm" | "pps" | "potx" | "potm" | "pot" | "odp",
+            "pptx" | "pptm" | "ppt" | "ppsx" | "ppsm" | "pps" | "potx" | "potm" | "pot" | "odp"
+            | "dps",
         ) => OfficeKind::PowerPoint,
         _ => OfficeKind::Other,
     }
@@ -873,6 +876,26 @@ mod tests {
         assert_eq!(
             preview_clsid_for_command(r#""C:\LibreOffice\soffice.exe" "%1""#),
             None
+        );
+    }
+
+    #[test]
+    fn routes_wps_extensions_to_office_workers() {
+        assert_eq!(
+            office_kind_for_path(std::path::Path::new("报告.WPS")),
+            OfficeKind::Word
+        );
+        assert_eq!(
+            office_kind_for_path(std::path::Path::new("台账.et")),
+            OfficeKind::Excel
+        );
+        assert_eq!(
+            office_kind_for_path(std::path::Path::new("汇报.dps")),
+            OfficeKind::PowerPoint
+        );
+        assert_eq!(
+            office_kind_for_path(std::path::Path::new("model.stl")),
+            OfficeKind::Other
         );
     }
 }

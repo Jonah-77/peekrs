@@ -39,7 +39,7 @@ pub struct OfficialPlugin {
 /// Offline fallback used before the catalog has been fetched, or when a
 /// release was published without `plugins.json`. The live list shown in the
 /// settings page comes from the plugin release catalog.
-pub const OFFICIAL_PLUGINS: [OfficialPlugin; 5] = [
+pub const OFFICIAL_PLUGINS: [OfficialPlugin; 6] = [
     OfficialPlugin {
         id: "torrent",
         name: "种子摘要",
@@ -51,8 +51,8 @@ pub const OFFICIAL_PLUGINS: [OfficialPlugin; 5] = [
         id: "web",
         name: "网页与媒体",
         bundled: true,
-        formats: ".html .htm .svg .mhtml .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv",
-        description: "使用系统 WebView2 渲染网页、SVG 与表格，并播放常见音频和视频；依赖本机 WebView2 运行时。",
+        formats: ".html .htm .svg .mhtml .mht .mp4 .webm .mov .m4v .mp3 .wav .flac .m4a .aac .ogg .opus .csv .tsv .psv",
+        description: "使用系统 WebView2 渲染网页、SVG、MHT 与表格，并播放常见音频和视频；依赖本机 WebView2 运行时。",
     },
     OfficialPlugin {
         id: "fonts",
@@ -74,6 +74,13 @@ pub const OFFICIAL_PLUGINS: [OfficialPlugin; 5] = [
         bundled: false,
         formats: ".dxf .plt",
         description: "二维 CAD 图纸预览：支持 DXF 与 HP-GL/2 绘图仪 PLT，可滚轮缩放、拖动平移。",
+    },
+    OfficialPlugin {
+        id: "mesh3d",
+        name: "3D 模型",
+        bundled: false,
+        formats: ".stl .obj .3mf",
+        description: "3D 模型预览：支持 STL、OBJ 与 3MF，原生软件渲染，可拖动旋转、滚轮缩放、双击复位视图。",
     },
 ];
 

@@ -72,7 +72,7 @@ pub fn language_for(path: &Path) -> Option<Language> {
         "java" => Language::Java,
         "kt" | "kts" => Language::Kotlin,
         "sh" | "bash" | "zsh" | "fish" => Language::Shell,
-        "json" | "jsonc" | "jsonl" | "ndjson" => Language::Json,
+        "json" | "jsonc" | "jsonl" | "ndjson" | "ipynb" => Language::Json,
         "toml" => Language::Toml,
         "yaml" | "yml" => Language::Yaml,
         "html" | "htm" | "xhtml" | "xml" | "svg" | "vue" | "svelte" => Language::Markup,
@@ -1826,6 +1826,10 @@ mod tests {
         assert_eq!(
             language_for(Path::new("tailwind.config.js")),
             Some(Language::JavaScript)
+        );
+        assert_eq!(
+            language_for(Path::new("analysis.ipynb")),
+            Some(Language::Json)
         );
     }
 
