@@ -138,6 +138,8 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 4. 提交并推送 `main`，创建并推送 `plugins-vX.Y.Z` 标签，`.github/workflows/plugins.yml` 会自动发现 `plugins/*/package/manifest.txt`、打包全部官方 `.peekrs`、调用 `scripts/build-plugin-catalog.ps1` 生成 `plugins.json` 目录与 `SHA256SUMS.txt` 并创建单独的插件 Release；
 5. 发布后核对所有插件包、`plugins.json`、`SHA256SUMS.txt` 资产与 README 链接是否一致。官方插件的 `package/manifest.txt` 支持 `bundled=true`（随主程序内置）与 `catalog_order=N`（设置页排序）两个目录字段；新增插件只需放入 `plugins/` 并推插件标签，设置页会自动读取新数量。
 
+`plugins-vX.Y.Z` 是整批插件的发布批次号，不要求等于每个插件包的版本号：各插件仍保留自己的 `version`，包名固定为 `<id>-<version>.peekrs`。主程序从资产文件名解析每个插件版本；`plugins.yml` 在发布前校验 `plugins.json`、清单与包文件名一一对应，避免后续更新检查因版本号不一致而找不到包。
+
 日常修复和功能直接提交到 `main`，不在日常提交中改版本号或打标签。
 
 运行时文件：
@@ -184,7 +186,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 - `manifest.txt`（UTF-8，`key=value`，`#` 注释）：`id`、`name`、`version`、`author`、`license`、`entry`、`extensions`、`description`；`id` 只允许小写字母、数字、`-`、`_`，最长 40；
 - 安装位置：`%LOCALAPPDATA%\peekrs\plugins\<id>\`。先解压到临时目录再整体移动；目标目录已有插件且 DLL 被占用时提示先退出 peekrs；
 - 安装成功会弹出提示框并立即调用 `Host::load_installed` 加载；已安装同一 `id` 时卡片显示「已安装」；
-- 设置 →「插件」页只读取官方仓库的 `plugins-v*` Release：优先使用 GitHub API 返回的资产 `sha256:` digest，API 限流或不可用时回退解析 Releases 网页与 `expanded_assets` 页面里的版本、资产链接和 digest；插件显示信息、内置分类与数量从 Release 资产 `plugins.json` 动态读取（离线或缺失时回退内置静态表）。页面列表区域可滚动：滚轮、PageUp / PageDown / Home / End 和可拖动滚动条；插件卡片按可视区域裁剪命中。<br>下载后按 digest 校验，再检查 manifest id、版本、目录结构与 ABI；首次安装立即加载，更新或重新安装写入 `.pending\<id>.peekrs` 与 `.pending\<id>.sha256`，下次启动在 `Host::load` 前替换。已安装的可选插件卡片提供「卸载」按钮（内置插件不可卸载），确认后若目录未被占用则立即删除，否则写入 `.remove\<id>` 标记并在下次启动 `Host::load` 前删除插件目录、清掉同 id 的待更新包。插件发布流水线同时生成 `plugins.json` 与 `SHA256SUMS.txt` 供自动目录和手动核对；
+- 设置 →「插件」页只读取官方仓库的 `plugins-v*` Release：先解析 Releases 网页与 `expanded_assets` 页面里的版本、资产链接和 `sha256:` digest（不占 API 配额），页面不可用时再用 GitHub API 兜底；每个插件的版本从 `<id>-<version>.peekrs` 资产名读取，一个 Release 可同时包含多个不同版本的插件包；插件显示信息、内置分类与数量从 Release 资产 `plugins.json` 动态读取（离线或缺失时回退内置静态表）。页面列表区域可滚动：滚轮、PageUp / PageDown / Home / End 和可拖动滚动条；插件卡片按可视区域裁剪命中。<br>下载后按 digest 校验，再检查 manifest id、版本、目录结构与 ABI；首次安装立即加载，更新或重新安装写入 `.pending\<id>.peekrs` 与 `.pending\<id>.sha256`，下次启动在 `Host::load` 前替换。已安装的可选插件卡片提供「卸载」按钮（内置插件不可卸载），确认后若目录未被占用则立即删除，否则写入 `.remove\<id>` 标记并在下次启动 `Host::load` 前删除插件目录、清掉同 id 的待更新包。插件发布流水线同时生成 `plugins.json` 与 `SHA256SUMS.txt` 供自动目录和手动核对；
 - ABI 细节见 `docs/plugin-abi.md` 和 `docs/plugin-development.md`；
 - 插件选择 `<exe目录>\plugins\` 优先于 `%LOCALAPPDATA%\peekrs\plugins\`，排在前面的插件先匹配扩展名。
 
@@ -212,5 +214,5 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 3. 运行 fmt、clippy、test 确认基线通过；查看 GitHub Actions 最近一次运行是否成功；
 4. 需要新增格式时，按“零成本进内置 / 低成本并入已有插件 / 重依赖做独立插件”判断；
 5. 需要新增插件时，复制 `templates/plugin-template`，修改包名、入口 DLL、清单，打包后安装并实际预览验证；
-6. 主程序发布前确认版本号、`docs/release-notes/vX.Y.Z.md` 与标签 `vX.Y.Z` 一致；插件发布前确认插件版本、README 下载链接与标签 `plugins-vX.Y.Z` 一致；
+6. 主程序发布前确认版本号、`docs/release-notes/vX.Y.Z.md` 与标签 `vX.Y.Z` 一致；插件发布前确认各插件 manifest 版本、包文件名与 README 下载链接一致，标签 `plugins-vX.Y.Z` 只是发布批次号，不要求等于每个插件版本；
 7. 提交前检查是否有不该公开的路径、姓名、内部称呼或临时文件。

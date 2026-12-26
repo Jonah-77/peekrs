@@ -296,20 +296,18 @@ impl OfficialRelease {
 }
 
 pub fn check_latest() -> Result<OfficialRelease, String> {
-    match crate::update::github_api_get(RELEASES_API_PATH)
-        .and_then(|body| parse_release_list(&body))
-    {
+    // The unauthenticated API allows only 60 requests per hour per IP and is
+    // commonly rate-limited on shared connections, so try the quota-free
+    // releases pages first and keep the API as a structured fallback.
+    match latest_release_page() {
         Ok(release) => Ok(release),
-        Err(api_error) => {
-            // The unauthenticated API allows only 60 requests per hour per IP,
-            // and the browser-side API is not always reachable from desktop
-            // networks. The releases pages have no such quota and expose the
-            // same asset links and SHA-256 digests.
+        Err(page_error) => {
             crate::log::write(&format!(
-                "plugin: API check failed ({api_error}), trying releases page"
+                "plugin: releases page check failed ({page_error}), trying API"
             ));
-            latest_release_page()
-                .map_err(|page_error| format!("{api_error}；备用源也失败：{page_error}"))
+            crate::update::github_api_get(RELEASES_API_PATH)
+                .and_then(|body| parse_release_list(&body))
+                .map_err(|api_error| format!("{page_error}；备用源也失败：{api_error}"))
         }
     }
 }
@@ -729,7 +727,23 @@ fn pending_dir() -> PathBuf {
 fn parse_release_list(body: &str) -> Result<OfficialRelease, String> {
     let value: Value =
         serde_json::from_str(body).map_err(|error| format!("解析插件发布信息失败：{error}"))?;
-    let releases = value.as_array().ok_or("插件发布信息不是列表")?;
+    let Some(releases) = value.as_array() else {
+        let message = value
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty());
+        return Err(match message {
+            Some(message) if message.to_ascii_lowercase().contains("rate limit") => {
+                "GitHub API 请求受到限流，请稍后再试".to_string()
+            }
+            Some(message) => format!(
+                "GitHub API 返回错误：{}",
+                message.chars().take(120).collect::<String>()
+            ),
+            None => "插件发布信息不是列表".to_string(),
+        });
+    };
     let mut best: Option<(u64, u64, u64, String, &Value)> = None;
     for release in releases {
         if release
@@ -1089,6 +1103,15 @@ mod tests {
         assert_eq!(release.plugins.len(), 2);
         assert_eq!(release.asset("new-format").unwrap().version, "2.0.0");
         assert!(release.asset("torrent").is_none());
+    }
+
+    #[test]
+    fn reports_api_rate_limit_in_plain_language() {
+        let error = parse_release_list(r#"{"message":"API rate limit exceeded for 192.0.2.1."}"#)
+            .unwrap_err();
+        assert!(error.contains("限流"));
+        let other = parse_release_list(r#"{"message":"Not Found"}"#).unwrap_err();
+        assert!(other.contains("Not Found"));
     }
 
     #[test]

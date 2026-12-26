@@ -1,6 +1,6 @@
 # 官方插件
 
-peekrs 的插件包使用 `.peekrs` 后缀，通过单独的插件 Release（`plugins-v*` 标签）发布，主程序的 `v*` Release 只提供便携版和安装包。
+peekrs 的插件包使用 `.peekrs` 后缀，通过单独的插件 Release（`plugins-v*` 标签）发布，主程序的 `v*` Release 只提供便携版和安装包。`plugins-vX.Y.Z` 是整批发布号，每个插件包保留自己的版本号，文件名固定为 `<id>-<version>.peekrs`。
 
 在 peekrs 的「设置 → 插件」页可以检查并安装可自选插件，下载后会自动校验 SHA-256、清单、id、版本与 ABI；首次安装立即加载生效，已安装插件的更新或重新安装会在重启 peekrs 时自动替换，已安装的可选插件也可以直接卸载（已加载的插件在重启后移除）。设置页的插件列表、内置 / 按需分类与总数来自官方插件 Release 附带的 `plugins.json` 目录（由 `scripts/build-plugin-catalog.ps1` 根据 `plugins/*/package/manifest.txt` 自动生成），因此仓库新增插件不需要更新主程序；列表超出可视区域时支持滚轮、键盘 PageUp / PageDown / Home / End 与拖动滚动条。也可以手动在资源管理器选中 `.peekrs` 文件按空格，确认信息后按 Enter 或点击「安装插件」，安装成功后程序会弹出提示并立即生效；手动覆盖已安装插件前请先退出 peekrs。插件安装到 `%LOCALAPPDATA%\peekrs\plugins\<id>\`。每次插件 Release 还会附带 `plugins.json` 与 `SHA256SUMS.txt`，可用于核对目录和手动检查下载文件。
 
