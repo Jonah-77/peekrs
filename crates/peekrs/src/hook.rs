@@ -92,13 +92,13 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
                     // While the preview (or one of its plugin children) holds the
                     // foreground, Enter opens the file in its default app and
-                    // F11 toggles full-screen, consistently for every
+                    // F11 toggles maximize / restore, consistently for every
                     // renderer. The find box keeps its Enter key above.
                     if !find_active && (key == VK_RETURN.0 || key == VK_F11.0) && ours {
                         let message = if key == VK_RETURN.0 {
                             crate::window::MSG_OPEN
                         } else {
-                            crate::window::MSG_FULLSCREEN
+                            crate::window::MSG_MAXIMIZE
                         };
                         let _ = PostMessageW(Some(window), message, WPARAM(0), LPARAM(0));
                         return LRESULT(1);
