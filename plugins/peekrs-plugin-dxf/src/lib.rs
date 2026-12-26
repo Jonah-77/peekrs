@@ -135,7 +135,7 @@ unsafe impl Sync for Table {}
 unsafe impl Send for Table {}
 
 static NAME: &[u8] = b"dxf\0";
-static VERSION: &[u8] = b"1.0.1\0";
+static VERSION: &[u8] = b"1.0.2\0";
 static EXTENSIONS: &[u8] = b";.dxf;.plt\0";
 static TABLE: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
 
