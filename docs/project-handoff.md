@@ -126,7 +126,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 
 1. 更新根目录 `Cargo.toml` 的 `[workspace.package].version`，同步 `Cargo.lock`；
 2. 写 `docs/release-notes/vX.Y.Z.md`；
-3. 提交并推送 `main`，CI 通过；
+3. 提交并推送 `main`；日常提交不会自动触发 CI，本地运行 fmt / clippy / test 验证，需要云端完整检查时手动触发 `ci.yml`；
 4. 创建并推送 `vX.Y.Z` 标签，`.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致，构建便携包和安装包，并创建只包含这两个安装包的 GitHub Release；
 5. 发布后核对 Release 资产是否齐全。
 
@@ -140,7 +140,7 @@ pwsh -NoProfile -File .\scripts\pack-plugin.ps1 -Name peekrs-plugin-web
 
 `plugins-vX.Y.Z` 是整批插件的发布批次号，不要求等于每个插件包的版本号：各插件仍保留自己的 `version`，包名固定为 `<id>-<version>.peekrs`。主程序从资产文件名解析每个插件版本；`plugins.yml` 在发布前校验 `plugins.json`、清单与包文件名一一对应，避免后续更新检查因版本号不一致而找不到包。
 
-日常修复和功能直接提交到 `main`，不在日常提交中改版本号或打标签。
+日常修复和功能直接提交到 `main`，不在日常提交中改版本号、打标签或触发 CI / 发布；`.github/workflows/ci.yml` 为 `workflow_dispatch` 手动触发，只有明确发版或覆盖版本时才创建或移动 `v*` / `plugins-v*` 标签。
 
 运行时文件：
 

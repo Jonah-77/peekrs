@@ -94,7 +94,7 @@ docs/plugin-development.md      插件开发指南（面向插件作者，含打
 docs/plugin-abi.md              插件 ABI 规范
 docs/project-handoff.md         项目交接档案（供后续维护者接手使用）
 plugins/README.md               官方插件列表与下载入口
-.github/workflows/ci.yml        提交检查（格式、clippy、测试与打包校验）
+.github/workflows/ci.yml        手动触发的完整检查（格式、clippy、测试与打包校验）
 .github/workflows/release.yml   主程序发布（v* 标签：便携版 + 安装包）
 .github/workflows/plugins.yml   插件发布（plugins-v* 标签：自动打包 plugins/ 下全部官方插件 + plugins.json 目录 + SHA256SUMS.txt）
 ```
@@ -110,6 +110,7 @@ plugins/README.md               官方插件列表与下载入口
 ## 版本与发布约定
 
 - 版本号只在**发版时**变更；日常修复、功能和重构直接提交到 `main`，不递增版本号、不打 tag、不创建 GitHub Release。
+- 日常推送 `main` 不会自动运行 CI 或发布：`.github/workflows/ci.yml` 改为 `workflow_dispatch` 手动触发，本地按需运行 fmt / clippy / test；只有明确要发版或覆盖版本时，才创建或移动 `v*` / `plugins-v*` 标签触发对应发布流水线。
 - 当前版本基线为 `1.0.0`。
 - 主程序发版：更新 `Cargo.toml` 版本与 `Cargo.lock` → 按需写 `docs/release-notes/vX.Y.Z.md` → 提交 → 创建并推送 `vX.Y.Z` 标签，由 `.github/workflows/release.yml` 构建便携版和安装包并创建 Release；主程序 Release 只放这两个安装包。
 - 插件发版：按需修改插件版本号 → 更新 README 与 `plugins/README.md` 中的下载链接 → 写 `docs/release-notes/plugins-vX.Y.Z.md` → 提交 → 创建并推送 `plugins-vX.Y.Z` 标签，由 `.github/workflows/plugins.yml` 自动发现 `plugins/*/package/manifest.txt`、打包全部官方 `.peekrs`、生成 `plugins.json` 目录与校验和，并创建单独的插件 Release。
