@@ -14,7 +14,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
@@ -65,6 +65,16 @@ pub fn add(window: HWND, icon: HICON) {
         // restart, and a silent failure would leave the user unable to quit.
         for attempt in 0..5 {
             if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+                let version = NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: window,
+                    uID: 1,
+                    Anonymous: NOTIFYICONDATAW_0 {
+                        uVersion: NOTIFYICON_VERSION_4,
+                    },
+                    ..Default::default()
+                };
+                let _ = Shell_NotifyIconW(NIM_SETVERSION, &version);
                 return;
             }
 
@@ -124,8 +134,12 @@ pub fn update_tip(window: HWND) {
 /// the keyboard menu key open the context menu.
 pub fn handle_message(window: HWND, lparam: LPARAM) {
     let event = (lparam.0 as u32) & 0xFFFF;
+    // Version 4 reports left clicks as NIN_SELECT / NIN_KEYSELECT; keep the
+    // legacy mouse notifications as a fallback when version negotiation failed.
+    const NIN_SELECT: u32 = 0x0400;
+    const NIN_KEYSELECT: u32 = 0x0401;
 
-    if event == WM_LBUTTONUP {
+    if matches!(event, WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT) {
         crate::settings::open();
     } else if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
         show_menu(window);
