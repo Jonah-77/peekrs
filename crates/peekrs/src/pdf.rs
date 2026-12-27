@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use libloading::Library;
 
@@ -171,6 +172,37 @@ unsafe impl Sync for Api {}
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// Keeps the last pdfium document open between page renders. Scrolling a PDF
+/// (or a Word document exported to PDF) used to re-read the whole file from
+/// disk and re-parse it for every single page, which made wheel scrolling stutter
+/// as new pages came into view. The handle is only touched while `LOCK` is held,
+/// and refreshed whenever the file's size or modification time changes.
+struct CachedDocument {
+    path: PathBuf,
+    stamp: (u64, u128),
+    /// pdfium reads the source buffer in place for the lifetime of the document.
+    #[allow(dead_code)]
+    bytes: Vec<u8>,
+    document: *mut c_void,
+    sizes: Vec<(i32, i32)>,
+}
+
+// SAFETY: all pdfium calls are serialised by `LOCK`, including closing the
+// cached handle.
+unsafe impl Send for CachedDocument {}
+
+static DOC_CACHE: OnceLock<Mutex<Option<CachedDocument>>> = OnceLock::new();
+
+fn doc_stamp(metadata: &std::fs::Metadata) -> (u64, u128) {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    (metadata.len(), modified)
+}
+
 /// `.ai` files saved by Illustrator are PDF-compatible when they carry a
 /// `%PDF-` header; older PostScript-only `.ai` files are not handed to pdfium.
 fn looks_like_pdf(path: &Path) -> bool {
@@ -235,36 +267,50 @@ pub fn render_page(path: &Path, index: usize) -> Result<PdfPage, String> {
             ));
         }
     }
-    let bytes = std::fs::read(path).map_err(|error| format!("读取 PDF 失败：{error}"))?;
-    if bytes.len() > i32::MAX as usize {
-        return Err("PDF 文件过大".to_string());
-    }
-
+    let stamp = std::fs::metadata(path).ok().as_ref().map(doc_stamp);
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let cache_slot = DOC_CACHE.get_or_init(|| Mutex::new(None));
+    let mut cache = cache_slot.lock().unwrap_or_else(|error| error.into_inner());
 
-    // SAFETY: every pointer handed to pdfium comes from a live buffer in this
-    // function, except the opaque handles it created itself, which are closed
-    // on every path out.
+    // SAFETY: every pointer handed to pdfium comes from a live buffer or from
+    // the cached document, and all calls are serialised by `LOCK`.
     unsafe {
-        let document = (api.load_mem_document)(
-            bytes.as_ptr() as *const c_void,
-            bytes.len() as i32,
-            std::ptr::null(),
-        );
-        if document.is_null() {
-            return Err(describe_error((api.get_last_error)()));
-        }
+        let (document, sizes) = if let Some(cached) = cache.as_ref() {
+            if cached.path == path && Some(cached.stamp) == stamp {
+                (cached.document, cached.sizes.clone())
+            } else {
+                let old = cache.take();
+                if let Some(old) = old {
+                    (api.close_document)(old.document);
+                }
+                let (document, bytes) = open_document(api, path)?;
+                let sizes = page_sizes(api, document);
+                *cache = Some(CachedDocument {
+                    path: path.to_path_buf(),
+                    stamp: stamp.unwrap_or((0, 0)),
+                    bytes,
+                    document,
+                    sizes: sizes.clone(),
+                });
+                (document, sizes)
+            }
+        } else {
+            let (document, bytes) = open_document(api, path)?;
+            let sizes = page_sizes(api, document);
+            *cache = Some(CachedDocument {
+                path: path.to_path_buf(),
+                stamp: stamp.unwrap_or((0, 0)),
+                bytes,
+                document,
+                sizes: sizes.clone(),
+            });
+            (document, sizes)
+        };
 
-        let count = (api.get_page_count)(document);
-        if count <= 0 {
-            (api.close_document)(document);
-            return Err("这个 PDF 没有页面".to_string());
-        }
-
-        let page_index = index.min(count as usize - 1);
+        let count = sizes.len();
+        let page_index = index.min(count.saturating_sub(1));
         let page = (api.load_page)(document, page_index as i32);
         if page.is_null() {
-            (api.close_document)(document);
             return Err(describe_error((api.get_last_error)()));
         }
 
@@ -274,7 +320,6 @@ pub fn render_page(path: &Path, index: usize) -> Result<PdfPage, String> {
         let bitmap = (api.bitmap_create)(width, height, 0);
         if bitmap.is_null() {
             (api.close_page)(page);
-            (api.close_document)(document);
             return Err("内存不足，无法渲染这个 PDF 页面".to_string());
         }
 
@@ -296,36 +341,59 @@ pub fn render_page(path: &Path, index: usize) -> Result<PdfPage, String> {
 
         let text = extract_page_text(api, page, page_w, page_h, width, height);
         let images = extract_page_images(api, page, page_w, page_h, width, height);
-        let mut sizes = vec![(0, 0); count as usize];
-        sizes[page_index] = (width, height);
-        for (index, size) in sizes.iter_mut().enumerate() {
-            if index == page_index {
-                continue;
-            }
-            let other = (api.load_page)(document, index as i32);
-            if other.is_null() {
-                *size = (width, height);
-                continue;
-            }
-            let (other_w, other_h) = ((api.page_width)(other), (api.page_height)(other));
-            *size = render_size(other_w, other_h);
-            (api.close_page)(other);
-        }
         (api.bitmap_destroy)(bitmap);
         (api.close_page)(page);
-        (api.close_document)(document);
 
         Ok(PdfPage {
             bgra,
             width,
             height,
             page: page_index,
-            pages: count as usize,
+            pages: count,
             text,
             images,
             sizes,
         })
     }
+}
+
+/// Reads and opens a document for the cache. Called with `LOCK` held.
+unsafe fn open_document(api: &Api, path: &Path) -> Result<(*mut c_void, Vec<u8>), String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("读取 PDF 失败：{error}"))?;
+    if bytes.len() > i32::MAX as usize {
+        return Err("PDF 文件过大".to_string());
+    }
+    let document = (api.load_mem_document)(
+        bytes.as_ptr() as *const c_void,
+        bytes.len() as i32,
+        std::ptr::null(),
+    );
+    if document.is_null() {
+        return Err(describe_error((api.get_last_error)()));
+    }
+    if (api.get_page_count)(document) <= 0 {
+        (api.close_document)(document);
+        return Err("这个 PDF 没有页面".to_string());
+    }
+    Ok((document, bytes))
+}
+
+/// Computes the rendered size of every page once per document. Called with
+/// `LOCK` held.
+unsafe fn page_sizes(api: &Api, document: *mut c_void) -> Vec<(i32, i32)> {
+    let count = (api.get_page_count)(document).max(0) as usize;
+    let mut sizes = Vec::with_capacity(count);
+    for index in 0..count {
+        let page = (api.load_page)(document, index as i32);
+        if page.is_null() {
+            sizes.push((0, 0));
+            continue;
+        }
+        let size = render_size((api.page_width)(page), (api.page_height)(page));
+        sizes.push(size);
+        (api.close_page)(page);
+    }
+    sizes
 }
 
 /// Pulls a page's characters and their boxes out of pdfium while the page is

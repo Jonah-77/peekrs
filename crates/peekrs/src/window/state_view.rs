@@ -592,6 +592,8 @@ impl State {
     pub(crate) fn ensure_pdf_pages(&mut self) {
         self.clamp_pdf_view();
         self.sync_pdf_active();
+        let area = self.image_view_area();
+        let zoom = self.pdf_scale_for(area);
         let Some(doc) = self.pdf_doc.as_mut() else {
             return;
         };
@@ -641,8 +643,18 @@ impl State {
         }
         // Active page last: the queue pops from the back, so it renders first.
         requests.sort_by_key(|&index| std::cmp::Reverse(index.abs_diff(active)));
-        for index in requests {
-            queue_pdf_render(window, generation, source.clone(), index);
+        let draw_sizes: Vec<(i32, i32)> = requests
+            .iter()
+            .map(|&index| {
+                let slot = &doc.slots[index];
+                (
+                    (slot.width as f32 * zoom).round().max(1.0) as i32,
+                    (slot.height as f32 * zoom).round().max(1.0) as i32,
+                )
+            })
+            .collect();
+        for (index, (draw_w, draw_h)) in requests.into_iter().zip(draw_sizes) {
+            queue_pdf_render(window, generation, source.clone(), index, draw_w, draw_h);
         }
     }
     pub(crate) fn on_folder_thumbs_ready(&mut self) {

@@ -157,7 +157,14 @@ pub fn run() -> Result<(), String> {
             match crate::config::office_prewarm_mode() {
                 crate::config::OfficePrewarmMode::Off => {}
                 crate::config::OfficePrewarmMode::Last => {
-                    crate::office_host::prewarm_kind(&crate::config::last_office_kind());
+                    let last = crate::config::last_office_kind();
+                    crate::office_host::prewarm_kind(&last);
+                    // Excel is the most frequently previewed Office kind, and
+                    // its out-of-process handler adds seconds on a cold start.
+                    // Keep its server warm even when Word was used last.
+                    if last != "excel" {
+                        crate::office_host::prewarm_kind("excel");
+                    }
                 }
                 crate::config::OfficePrewarmMode::All => crate::office_host::prewarm_office(),
             }

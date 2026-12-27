@@ -49,6 +49,8 @@ pub(crate) const ID_FIND_EDIT: usize = 2001;
 /// without flashing a "generating preview" message over an empty frame.
 pub(crate) const LOADING_NOTICE_DELAY: Duration = Duration::from_millis(400);
 pub(crate) const LOADING_TIMER_ID: usize = 1;
+/// Drives the loading indicator's animation while a slow preview is loading.
+pub(crate) const LOADING_ANIM_TIMER_ID: usize = 7;
 /// Polls the file manager selection while the preview follows it.
 pub(crate) const SELECTION_TIMER_ID: usize = 2;
 pub(crate) const SELECTION_POLL_MS: u32 = 80;
@@ -127,6 +129,10 @@ pub(crate) struct PdfRenderJob {
     pub(crate) generation: u64,
     pub(crate) source: PathBuf,
     pub(crate) index: usize,
+    /// On-screen size at queue time: pre-scaled on the worker so the UI thread
+    /// never downsamples a 2400px page during a wheel scroll.
+    pub(crate) draw_w: i32,
+    pub(crate) draw_h: i32,
 }
 
 #[derive(Default)]
@@ -188,6 +194,25 @@ pub(crate) fn pdf_render_worker() {
                     page.height,
                     page.bgra.len()
                 ));
+                let scaled = if job.draw_w > 0
+                    && job.draw_h > 0
+                    && job.draw_w as i64 * job.draw_h as i64 <= 4_000_000
+                {
+                    let bgra = crate::pdf::resize_bgra(
+                        &page.bgra,
+                        page.width,
+                        page.height,
+                        job.draw_w,
+                        job.draw_h,
+                    );
+                    (!bgra.is_empty()).then_some(PdfScaledRaster {
+                        width: job.draw_w,
+                        height: job.draw_h,
+                        bgra,
+                    })
+                } else {
+                    None
+                };
                 if let Ok(mut pending) = PENDING_PDF_PAGES.lock() {
                     pending.push((
                         job.generation,
@@ -198,7 +223,7 @@ pub(crate) fn pdf_render_worker() {
                             height: page.height,
                             text: page.text,
                             images: page.images,
-                            scaled: None,
+                            scaled,
                         },
                     ));
                 }
@@ -221,7 +246,14 @@ pub(crate) fn pdf_render_worker() {
     }
 }
 
-pub(crate) fn queue_pdf_render(window: isize, generation: u64, source: PathBuf, index: usize) {
+pub(crate) fn queue_pdf_render(
+    window: isize,
+    generation: u64,
+    source: PathBuf,
+    index: usize,
+    draw_w: i32,
+    draw_h: i32,
+) {
     ensure_pdf_render_worker();
     let (lock, ready) = pdf_render_queue();
     let mut queue = lock.lock().unwrap_or_else(|error| error.into_inner());
@@ -235,6 +267,8 @@ pub(crate) fn queue_pdf_render(window: isize, generation: u64, source: PathBuf, 
             generation,
             source,
             index,
+            draw_w,
+            draw_h,
         });
         ready.notify_one();
     }

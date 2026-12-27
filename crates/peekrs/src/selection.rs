@@ -437,7 +437,6 @@ unsafe fn desktop_selected_items() -> Vec<PathBuf> {
         }
     };
 
-    crate::log::write("桌面视图已取到");
     items_of_view(&folder_view)
 }
 

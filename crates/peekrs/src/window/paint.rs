@@ -1,5 +1,23 @@
 use super::*;
 
+/// One reusable off-screen surface for `WM_PAINT`. Every wheel tick used to
+/// create and destroy a full-window compatible bitmap (several MB of GDI
+/// memory), which showed up as a small hitch while scrolling PDFs and
+/// Word-exported pages. The preview window is painted on one thread, so the
+/// surface is kept alive and only reallocated when the client size changes.
+struct PaintSurface {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    width: i32,
+    height: i32,
+}
+
+// SAFETY: the GDI handles are only used on the window's UI thread.
+unsafe impl Send for PaintSurface {}
+
+static PAINT_SURFACE: OnceLock<Mutex<Option<PaintSurface>>> = OnceLock::new();
+
 /// Repaints the preview at once if it is on screen: the settings window calls
 /// this after a theme change so a preview behind it does not keep the old
 /// colours until the next message.
@@ -34,15 +52,34 @@ pub(crate) fn paint(hwnd: HWND) {
         if width > 0 && height > 0 {
             // Paint the whole frame off-screen and blit it in one go. Drawing
             // straight to the window made hover changes on the title card
-            // flash the entire preview.
-            let memory = CreateCompatibleDC(Some(device));
-            let bitmap = CreateCompatibleBitmap(device, width, height);
-            let old = SelectObject(memory, HGDIOBJ(bitmap.0));
-            draw_client(hwnd, memory);
-            let _ = BitBlt(device, 0, 0, width, height, Some(memory), 0, 0, SRCCOPY);
-            SelectObject(memory, old);
-            let _ = DeleteObject(HGDIOBJ(bitmap.0));
-            let _ = DeleteDC(memory);
+            // flash the entire preview. Reuse the surface across frames so
+            // scrolling does not allocate GDI bitmaps every message.
+            let slot = PAINT_SURFACE.get_or_init(|| Mutex::new(None));
+            let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+            let needs_resize = guard
+                .as_ref()
+                .is_none_or(|surface| surface.width != width || surface.height != height);
+            if needs_resize {
+                if let Some(old_surface) = guard.take() {
+                    SelectObject(old_surface.dc, old_surface.old);
+                    let _ = DeleteObject(HGDIOBJ(old_surface.bitmap.0));
+                    let _ = DeleteDC(old_surface.dc);
+                }
+                let dc = CreateCompatibleDC(None);
+                let bitmap = CreateCompatibleBitmap(device, width, height);
+                let old = SelectObject(dc, HGDIOBJ(bitmap.0));
+                *guard = Some(PaintSurface {
+                    dc,
+                    bitmap,
+                    old,
+                    width,
+                    height,
+                });
+            }
+            if let Some(surface) = guard.as_ref() {
+                draw_client(hwnd, surface.dc);
+                let _ = BitBlt(device, 0, 0, width, height, Some(surface.dc), 0, 0, SRCCOPY);
+            }
         }
         let _ = EndPaint(hwnd, &paint_struct);
     }
@@ -140,18 +177,65 @@ pub(crate) fn draw_client(hwnd: HWND, device: HDC) {
                     Content::Pdf => {}
                     Content::Empty => {}
                     Content::Loading => {
-                        if state
-                            .loading_since
-                            .is_some_and(|at| at.elapsed() >= LOADING_NOTICE_DELAY)
-                        {
-                            let loading_text = state.loading_text.clone();
-                            draw_centered(
-                                device,
-                                &area,
-                                &loading_text,
-                                &fonts,
-                                theme::current().dim_fg,
-                            );
+                        if let Some(since) = state.loading_since {
+                            if since.elapsed() >= LOADING_NOTICE_DELAY {
+                                // A slow Office preview handler can hold the
+                                // white card for seconds. Make the loading
+                                // state unmistakable with a larger label and a
+                                // moving bar instead of a blank-looking frame.
+                                let palette = theme::current();
+                                let loading_text = state.loading_text.clone();
+                                let big = Fonts {
+                                    body: fonts.h1,
+                                    ..fonts
+                                };
+                                let cy = (area.top + area.bottom) / 2;
+                                let label = RECT {
+                                    left: area.left + scale(16, dpi),
+                                    top: cy - scale(56, dpi),
+                                    right: (area.right - scale(16, dpi))
+                                        .max(area.left + scale(16, dpi) + 1),
+                                    bottom: cy - scale(4, dpi),
+                                };
+                                draw_centered(
+                                    device,
+                                    &label,
+                                    &loading_text,
+                                    &big,
+                                    palette.title_fg,
+                                );
+                                let half_w = scale(110, dpi)
+                                    .min(((area.right - area.left) / 2 - scale(24, dpi)).max(0));
+                                let cx = (area.left + area.right) / 2;
+                                let track = RECT {
+                                    left: cx - half_w,
+                                    top: cy + scale(10, dpi),
+                                    right: cx + half_w,
+                                    bottom: cy + scale(22, dpi),
+                                };
+                                if track.right > track.left {
+                                    fill_round_rect(
+                                        device,
+                                        &track,
+                                        scale(6, dpi),
+                                        palette.header_bg,
+                                    );
+                                    let thumb_w = scale(44, dpi).min(track.right - track.left);
+                                    let phase =
+                                        (since.elapsed().as_millis() % 1200) as f32 / 1200.0;
+                                    let left = track.left
+                                        + ((track.right - track.left - thumb_w) as f32 * phase)
+                                            .round()
+                                            as i32;
+                                    let thumb = RECT {
+                                        left,
+                                        top: track.top,
+                                        right: left + thumb_w,
+                                        bottom: track.bottom,
+                                    };
+                                    fill_round_rect(device, &thumb, scale(6, dpi), palette.accent);
+                                }
+                            }
                         }
                     }
                     Content::Message(text) => {

@@ -163,6 +163,7 @@ impl State {
                 LOADING_NOTICE_DELAY.as_millis() as u32,
                 None,
             );
+            let _ = SetTimer(Some(self.hwnd), LOADING_ANIM_TIMER_ID, 90, None);
         }
 
         let generation = self.generation;
@@ -419,6 +420,7 @@ impl State {
         self.loading_since = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), LOADING_TIMER_ID);
+            let _ = KillTimer(Some(self.hwnd), LOADING_ANIM_TIMER_ID);
         }
         if self.pdf.is_some() {
             self.ensure_pdf_pages();

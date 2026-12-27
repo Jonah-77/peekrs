@@ -780,6 +780,22 @@ pub(crate) unsafe extern "system" fn wndproc(
                         }
                     });
                 }
+                LOADING_ANIM_TIMER_ID => {
+                    with_state_mut(|state| {
+                        if matches!(state.content, Content::Loading)
+                            && !state.hwnd.0.is_null()
+                            && unsafe { IsWindowVisible(state.hwnd).as_bool() }
+                        {
+                            unsafe {
+                                let _ = InvalidateRect(Some(state.hwnd), None, false);
+                            }
+                        } else {
+                            unsafe {
+                                let _ = KillTimer(Some(state.hwnd), LOADING_ANIM_TIMER_ID);
+                            }
+                        }
+                    });
+                }
                 SELECTION_TIMER_ID => selection_tick(),
                 TOOLTIP_TIMER_ID => {
                     with_state_mut(State::on_header_tooltip_timer);
