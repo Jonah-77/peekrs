@@ -545,7 +545,7 @@ version = "1.0.0"
 
 [[package]]
 name = "peekrs-plugin-dxf"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "peekrs-abi",
  "windows",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "peekrs-plugin-web"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "peekrs-abi",
  "webview2-com",

@@ -12,6 +12,7 @@
 //! to the system preview handler.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
@@ -64,7 +65,9 @@ static WORKER: Mutex<Option<Sender<Request>>> = Mutex::new(None);
 
 /// Creates the PDF preview for a Word file, or `None` when this is not a Word
 /// file or Word is unavailable. The result is cached beside other peekrs
-/// temporary data, keyed by the source path, size and modification time.
+/// temporary data, keyed by the source path, size, modification time and a
+/// SHA-256 of the file contents, so replacing a file without changing its size
+/// or timestamp cannot reuse a stale PDF.
 pub fn preview(path: &Path, index: usize) -> Option<Rendered> {
     if !is_word_path(path) {
         return None;
@@ -131,7 +134,16 @@ fn cache_path(path: &Path) -> Option<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_nanos();
+    let mut file = fs::File::open(path).ok()?;
+    let mut buffer = [0u8; 64 * 1024];
     let mut hasher = Sha256::new();
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
     hasher.update(path.to_string_lossy().as_bytes());
     hasher.update(metadata.len().to_le_bytes());
     hasher.update(modified.to_le_bytes());
@@ -143,49 +155,6 @@ fn cache_path(path: &Path) -> Option<PathBuf> {
     let directory = std::env::temp_dir().join("peekrs-word-preview");
     fs::create_dir_all(&directory).ok()?;
     Some(directory.join(format!("{}.pdf", &digest[..24])))
-}
-
-fn prune_cache(current: &Path) {
-    let Some(directory) = current.parent() else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let now = SystemTime::now();
-    let mut files: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("pdf") {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-        let age = now
-            .duration_since(modified)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
-        if age > CACHE_MAX_AGE_SECONDS {
-            let _ = fs::remove_file(&path);
-            continue;
-        }
-        files.push((path, modified, metadata.len()));
-    }
-    if files.len() <= CACHE_MAX_FILES {
-        return;
-    }
-    files.sort_by_key(|(_, modified, _)| *modified);
-    let remove = files.len() - CACHE_MAX_FILES;
-    for (path, _, _) in files.into_iter().take(remove) {
-        if path != current {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 fn export_with_worker(source: &Path, output: &Path) -> Result<(), String> {
@@ -581,5 +550,93 @@ fn take_dispatch(value: &mut VARIANT) -> Result<IDispatch, String> {
     match IDispatch::try_from(&*value) {
         Ok(dispatch) => Ok(dispatch),
         Err(error) => Err(format!("返回值不是对象：{error}")),
+    }
+}
+
+fn prune_cache(current: &Path) {
+    let Some(directory) = current.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut files: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("pdf") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+        let age = now
+            .duration_since(modified)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        if age > CACHE_MAX_AGE_SECONDS {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        files.push((path, modified, metadata.len()));
+    }
+    if files.len() <= CACHE_MAX_FILES {
+        return;
+    }
+    files.sort_by_key(|(_, modified, _)| *modified);
+    let remove = files.len() - CACHE_MAX_FILES;
+    for (path, _, _) in files.into_iter().take(remove) {
+        if path != current {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_path;
+    use std::fs;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn cache_key_changes_when_content_changes_at_same_size_and_mtime() {
+        let dir =
+            std::env::temp_dir().join(format!("peekrs-word-cache-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let stamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let paths: Vec<_> = ["a.docx", "b.docx"]
+            .iter()
+            .map(|name| {
+                let path = dir.join(name);
+                fs::write(&path, b"same length!").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(stamp)
+                    .unwrap();
+                path
+            })
+            .collect();
+
+        let first = cache_path(&paths[0]).unwrap();
+        assert_eq!(first, cache_path(&paths[0]).unwrap());
+        assert_ne!(first, cache_path(&paths[1]).unwrap());
+
+        // Same path, same size, same timestamp, different bytes.
+        fs::write(&paths[0], b"diff length!").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&paths[0])
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        assert_ne!(first, cache_path(&paths[0]).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

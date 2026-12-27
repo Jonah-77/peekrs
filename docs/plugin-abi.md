@@ -35,7 +35,8 @@ pub extern "C" fn peekrs_plugin_entry_v1() -> *const PluginVTable {
 | `render` | 真正干活；返回 `rc::OK` / `rc::DECLINED` / `rc::FAILED` |
 | `free_result` | 释放 `render` 产出的内存；**必须**提供 |
 | `release_window` | 当 `kind::HWND` 结果离开屏幕时调用；从不返回窗口的插件可以留空 |
-| `reserved` | `[usize; 3]`，留给以后追加的函数指针 |
+| `navigate` | 可选的页内前进 / 后退：`direction` 为 -1 后退、+1 前进，返回 1 表示插件自己已跳转，0 表示交回宿主做文件历史导航；可空 |
+| `reserved` | `[usize; 2]`，留给以后追加的函数指针 |
 
 `is_compatible()` 会同时检查版本、`struct_size`、`name`、`extensions`、`render`、`free_result`。
 

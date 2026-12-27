@@ -25,7 +25,7 @@ pub enum Rendered {
         /// Short EXIF/camera summary shown under the title, when available.
         detail: Option<String>,
     },
-    /// Plain text; the window puts it in a read-only edit control.
+    /// Plain text; the window lays it out and draws it itself.
     Text(String),
     /// A folder listing: the window lays it out as a card, not as text.
     Folder {

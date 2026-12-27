@@ -124,13 +124,16 @@ impl Host {
     }
 
     /// Asks every plugin that claims the extension, in load order. `parent`
-    /// is the host content container handed to plugins that return windows.
+    /// is the host content container handed to plugins that return windows;
+    /// `width` / `height` are the offered logical size and `dpi_scale` the
+    /// monitor scale factor (1.0 = 96 dpi) the window is about to get.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         path: &Path,
         width: i32,
         height: i32,
+        dpi_scale: f32,
         dark: bool,
         parent: isize,
         content_width: i32,
@@ -138,7 +141,7 @@ impl Host {
     ) -> Option<Rendered> {
         let extension = extension_of(path)?;
         let utf16: Vec<u16> = path.as_os_str().encode_wide().collect();
-        let request = PreviewRequest::new(&utf16, width, height, 1.0, dark).with_parent(
+        let request = PreviewRequest::new(&utf16, width, height, dpi_scale, dark).with_parent(
             parent,
             content_width,
             content_height,
