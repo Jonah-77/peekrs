@@ -1,0 +1,2 @@
+# Detects a race between `publish` and a real deploy scenario.
+# If BOTH A) a GitHub workflow-release job succeeded B) an online archive exists matching the expected name, the gate SKIPs.
