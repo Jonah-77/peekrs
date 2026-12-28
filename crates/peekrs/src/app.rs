@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, RECT};
@@ -175,6 +175,25 @@ pub fn run() -> Result<(), String> {
     crate::word_pdf::shutdown();
     crate::office_host::shutdown();
     Ok(())
+}
+
+/// Writes a last-alive timestamp every 10 seconds into `%TEMP%\peekrs-alive.txt`.
+/// An external kill leaves no exit marker in `peekrs.log`, so this gives an
+/// exact time to correlate with Windows event logs. Kept in a separate file so
+/// it never rotates or bloats the diagnostic log.
+pub fn start_heartbeat() {
+    let pid = std::process::id();
+    let _ = std::thread::Builder::new()
+        .name("peekrs-heartbeat".to_string())
+        .spawn(move || loop {
+            let seconds = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join("peekrs-alive.txt");
+            let _ = std::fs::write(&path, format!("{seconds} pid={pid}\n"));
+            std::thread::sleep(Duration::from_secs(10));
+        });
 }
 
 pub fn fail(message: &str) {

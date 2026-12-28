@@ -61,6 +61,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         log::write(&format!("panic：{info}"));
     }));
+    app::start_heartbeat();
     if let Err(message) = app::run() {
         log::write(&format!("启动失败：{message}"));
         app::fail(&message);
