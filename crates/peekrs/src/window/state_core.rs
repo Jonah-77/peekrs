@@ -81,9 +81,13 @@ impl State {
         let was_visible = !self.hwnd.0.is_null() && unsafe { IsWindowVisible(self.hwnd).as_bool() };
 
         self.bump_generation();
-        if !was_visible {
+        if !was_visible || self.office_host.is_some() || self.child.is_some() {
             // Whatever plugin window was on screen belongs to the preview we
-            // are leaving; tell the plugin to tear it down.
+            // are leaving; tell the plugin to tear it down. A hosted Office
+            // handler must be released before the new file starts too: it owns
+            // the shared child container and blocks the Office worker's message
+            // loop until its WM_CLOSE arrives, so waiting for the new render to
+            // call `drop_child` deadlocks the switch.
             let _ = self.drop_child();
         }
         self.reset_find();
