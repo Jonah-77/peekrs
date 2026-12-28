@@ -58,6 +58,9 @@ mod window;
 mod word_pdf;
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        log::write(&format!("panic：{info}"));
+    }));
     if let Err(message) = app::run() {
         log::write(&format!("启动失败：{message}"));
         app::fail(&message);

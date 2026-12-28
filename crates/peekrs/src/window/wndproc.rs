@@ -1089,6 +1089,7 @@ pub(crate) unsafe extern "system" fn wndproc(
 
             match low {
                 crate::tray::ID_QUIT => unsafe {
+                    crate::log::write("托盘菜单退出");
                     let _ = DestroyWindow(hwnd);
                 },
                 crate::tray::ID_SETTINGS => crate::settings::open(),
@@ -1097,6 +1098,7 @@ pub(crate) unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            crate::log::write("预览窗销毁");
             uninstall_office_wheel_hook();
             crate::tray::remove(hwnd);
             PostQuitMessage(0);
