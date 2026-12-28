@@ -6,7 +6,7 @@
 //! milliseconds - so it only decides, then posts a message for the window to
 //! handle.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -15,16 +15,30 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-    IsChild, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, GUITHREADINFO, HC_ACTION, HHOOK,
-    KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    IsChild, IsIconic, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, GUITHREADINFO,
+    HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, WH_KEYBOARD_LL, WM_KEYDOWN,
+    WM_SYSKEYDOWN,
 };
 
 /// `KBDLLHOOKSTRUCT::flags` bit meaning "synthesised by SendInput".
 const LLKHF_INJECTED: u32 = 0x10;
 
 static HOOK: AtomicIsize = AtomicIsize::new(0);
+static DETACHED: AtomicBool = AtomicBool::new(false);
 
 pub fn install() {
+    install_with(false);
+}
+
+/// A detached pinned preview keeps a minimal hook that only closes its own
+/// window on Esc / the preview key, no matter which child window or app owns
+/// keyboard focus. It never opens previews or manages shell selection.
+pub fn install_detached() {
+    install_with(true);
+}
+
+fn install_with(detached: bool) {
+    DETACHED.store(detached, Ordering::SeqCst);
     // SAFETY: the callback lives for the process lifetime and only posts
     // messages to our own window.
     unsafe {
@@ -37,8 +51,13 @@ pub fn install() {
     }
 }
 
-/// Removes this process's keyboard hook after pinning hands the resident role
-/// to a replacement process, so space is not handled twice.
+/// Replaces this process's keyboard hook with the detached-only hook after
+/// pinning hands the resident role to a replacement process.
+pub fn switch_to_detached() {
+    uninstall();
+    install_detached();
+}
+
 pub fn uninstall() {
     let hook = HOOK.swap(0, Ordering::SeqCst);
     if hook != 0 {
@@ -59,6 +78,38 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let key = info.vkCode as u16;
                 let window = crate::window::hwnd();
                 let trigger = crate::config::trigger_vk();
+
+                if DETACHED.load(Ordering::Relaxed) {
+                    // A minimized pinned preview must not swallow Space in
+                    // other apps; only a visible one closes on these keys.
+                    if !crate::window::is_visible() || unsafe { IsIconic(window).as_bool() } {
+                        return CallNextHookEx(None, code, wparam, lparam);
+                    }
+                    if crate::window::find_active() {
+                        if key == VK_ESCAPE.0 {
+                            let _ = PostMessageW(
+                                Some(window),
+                                crate::window::MSG_FIND_CLOSE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                            return LRESULT(1);
+                        }
+                        if crate::window::find_edit_focused() {
+                            return CallNextHookEx(None, code, wparam, lparam);
+                        }
+                    }
+                    if key == VK_ESCAPE.0 || key == trigger {
+                        let _ = PostMessageW(
+                            Some(window),
+                            crate::window::MSG_CLOSE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                        return LRESULT(1);
+                    }
+                    return CallNextHookEx(None, code, wparam, lparam);
+                }
 
                 if crate::window::is_visible() {
                     let foreground = GetForegroundWindow();

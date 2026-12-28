@@ -576,7 +576,10 @@ impl State {
                 self.source = None;
                 self.pending_source = None;
                 self.stop_selection_timer();
-                crate::hook::uninstall();
+                // Keep only the detached close-on-Esc/Space hook so plugin
+                // child windows that take focus (e.g. the DXF/PLT canvas)
+                // cannot swallow the keys that dismiss this window.
+                crate::hook::switch_to_detached();
                 crate::tray::remove(self.hwnd);
                 crate::app::release_instance();
                 crate::log::write(&format!(

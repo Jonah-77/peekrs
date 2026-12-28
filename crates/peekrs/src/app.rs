@@ -249,6 +249,7 @@ fn run_detached(arguments: &[OsString]) -> Result<(), String> {
     let _ = crate::theme::apply(theme);
     let host = Host::load();
     window::init(host, true)?;
+    hook::install_detached();
     crate::log::write(&format!(
         "启动独立固定预览：{} 位置=({left},{top}) 大小={width}x{height} 置顶={topmost} 外观={}",
         path.display(),
