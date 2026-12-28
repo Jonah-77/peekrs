@@ -91,7 +91,7 @@ impl State {
     }
 
     pub(crate) fn finish_image_selection(&mut self) {
-        let Some(selection) = self.image_selection.as_mut() else {
+        let Some(mut selection) = self.image_selection.take() else {
             return;
         };
         selection.dragging = false;
@@ -105,11 +105,11 @@ impl State {
             .unwrap_or(true);
         if too_small {
             // A plain click selects the whole picture so Ctrl+C copies it.
-            *selection = ImageSelection {
+            self.image_selection = Some(ImageSelection {
                 anchor: (0, 0),
                 focus: (width, height),
                 dragging: false,
-            };
+            });
         }
     }
 
