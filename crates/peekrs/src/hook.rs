@@ -31,8 +31,9 @@ pub fn install() {
 }
 
 /// A detached pinned preview keeps a minimal hook that only closes its own
-/// window on Esc / the preview key, no matter which child window or app owns
-/// keyboard focus. It never opens previews or manages shell selection.
+/// window on Esc / the preview key while that window (or its embedded Office
+/// child) owns keyboard focus. It never opens previews or manages shell
+/// selection.
 pub fn install_detached() {
     install_with(true);
 }
@@ -78,11 +79,21 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let key = info.vkCode as u16;
                 let window = crate::window::hwnd();
                 let trigger = crate::config::trigger_vk();
+                let foreground = GetForegroundWindow();
+                // Includes children of the preview and embedded Office windows,
+                // which belong to another process while holding focus.
+                let ours = foreground == window
+                    || unsafe { IsChild(window, foreground).as_bool() }
+                    || crate::window::foreground_is_our_preview();
 
                 if DETACHED.load(Ordering::Relaxed) {
-                    // A minimized pinned preview must not swallow Space in
-                    // other apps; only a visible one closes on these keys.
-                    if !crate::window::is_visible() || unsafe { IsIconic(window).as_bool() } {
+                    // A pinned preview only owns keys while it is being viewed.
+                    // Space / Esc in any other window must reach that app and
+                    // leave the pinned preview open.
+                    if !ours
+                        || !crate::window::is_visible()
+                        || unsafe { IsIconic(window).as_bool() }
+                    {
                         return CallNextHookEx(None, code, wparam, lparam);
                     }
                     if crate::window::find_active() {
@@ -112,9 +123,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 }
 
                 if crate::window::is_visible() {
-                    let foreground = GetForegroundWindow();
-                    let ours =
-                        foreground == window || unsafe { IsChild(window, foreground).as_bool() };
                     // A rename box, address bar or any other editor keeps its
                     // own keys; the preview stays open while the user types.
                     if !ours && is_editing(foreground) {
@@ -126,7 +134,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     // input box: Esc closes the bar, and letters / digits /
                     // space are typed instead of closing or stepping the
                     // preview. Arrows move the caret, not the file.
-                    if find_active {
+                    if find_active && ours {
                         if key == VK_ESCAPE.0 {
                             let _ = PostMessageW(
                                 Some(window),
@@ -156,13 +164,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     }
 
                     // While a preview is up, the trigger key and escape close
-                    // it. A pinned / topmost / keep-open preview must close on
-                    // Space or Esc no matter which app owns the foreground;
-                    // a regular preview only ever reaches here while its file
-                    // manager or the preview itself is in front.
+                    // it. A pinned / topmost / keep-open preview only closes
+                    // when it has focus: Space or Esc in another app belongs to
+                    // that app, not to the preview.
                     if (key == VK_ESCAPE.0 || key == trigger)
                         && (ours
-                            || crate::window::keeps_open()
                             || is_explorer(foreground)
                             || crate::selection::is_file_manager_window(foreground))
                     {

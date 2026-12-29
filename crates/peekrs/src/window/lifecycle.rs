@@ -307,13 +307,6 @@ pub fn is_visible() -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the current preview stays open when focus leaves it (pinned,
-/// topmost or the keep-open setting). The trigger key and Esc close it even
-/// while another application owns the foreground.
-pub fn keeps_open() -> bool {
-    crate::config::keep_open() || with_state(|state| state.pinned || state.topmost).unwrap_or(false)
-}
-
 /// Whether the find bar is open: the hook then leaves Esc, arrows and the
 /// trigger key to the box instead of closing or stepping the preview.
 /// True when the preview was opened for more than one selected file. The
